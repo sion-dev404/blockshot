@@ -33,6 +33,9 @@ export class Mod {
     x('CREATE TABLE IF NOT EXISTS uv (day TEXT, h TEXT, PRIMARY KEY(day,h))');
     x('CREATE TABLE IF NOT EXISTS codes (code TEXT PRIMARY KEY, secret TEXT UNIQUE)');
     x('CREATE TABLE IF NOT EXISTS refs (invitee TEXT PRIMARY KEY, inviter TEXT, ts INTEGER, rewarded INTEGER DEFAULT 0)');
+    x('CREATE TABLE IF NOT EXISTS accounts (username TEXT PRIMARY KEY, name TEXT, nl TEXT UNIQUE, secret TEXT UNIQUE, salt TEXT, hash TEXT, ts INTEGER, last INTEGER, ip TEXT, fp TEXT)');
+    x('CREATE TABLE IF NOT EXISTS psess (th TEXT PRIMARY KEY, secret TEXT, exp INTEGER)');
+    x('CREATE TABLE IF NOT EXISTS cloud (secret TEXT PRIMARY KEY, data TEXT, ts INTEGER)');
     x('CREATE TABLE IF NOT EXISTS bonus (id INTEGER PRIMARY KEY AUTOINCREMENT, secret TEXT, coins INTEGER, why TEXT, claimed INTEGER DEFAULT 0)');
   }
   rows(q, ...a) { return this.sql.exec(q, ...a).toArray(); }
@@ -99,7 +102,8 @@ export class Mod {
     if (p === '/check') {
       const s = url.searchParams.get('secret'), ip = url.searchParams.get('ip') || '', fp = url.searchParams.get('fp') || '';
       if (s) this.sql.exec('INSERT OR REPLACE INTO seen2 VALUES (?,?,?,?)', s, ip, fp, now);
-      return Response.json(this.banInfo(s, ip, fp));
+      const ac = s ? this.rows('SELECT name FROM accounts WHERE secret=?', s)[0] : null;
+      return Response.json({ ...this.banInfo(s, ip, fp), name: ac ? ac.name : '', noacct: !ac });
     }
     if (p === '/rate') return Response.json({ ok: this.rateOk(url.searchParams.get('k'), +url.searchParams.get('limit') || 30, +url.searchParams.get('win') || 60000) });
     if (p === '/ev') {
@@ -139,6 +143,8 @@ export class Mod {
       this.bump('reports');
       return Response.json({ ok: true });
     }
+    // --- 회원 ---
+    if (p.startsWith('/acct/')) return this.acct(p, body, url, now);
     // --- 초대·보상 ---
     if (p === '/code') {
       const s = url.searchParams.get('secret'); let c = this.rows('SELECT code FROM codes WHERE secret=?', s)[0];
@@ -205,6 +211,7 @@ export class Mod {
       }
       return Response.json({ reports: open });
     }
+    if (p.startsWith('/a/') && ['ban', 'unban', 'dismiss'].includes(p.slice(3)) && !(typeof body.secret === 'string' && body.secret.length >= 8)) { if (p === '/a/unban') this.sql.exec('DELETE FROM bans WHERE secret IS NULL OR secret=\'\''); return Response.json({ error: 'secret' }, { status: 400 }); }
     if (p === '/a/dismiss') { this.sql.exec('UPDATE reports SET status=\'dismissed\' WHERE target=? AND status=\'open\'', body.secret); this.log('신고 무시', body.name || body.secret.slice(0, 8)); return Response.json({ ok: true }); }
     if (p === '/a/ban') {
       this.doBan(body.secret, body.name, String(body.reason || '운영 정책 위반').slice(0, 120), +body.days || 0, 'owner', !!body.device);
@@ -218,12 +225,95 @@ export class Mod {
     }
     if (p === '/a/bans') return Response.json({ bans: this.rows('SELECT secret, name, reason, ts, until, by FROM bans ORDER BY ts DESC LIMIT 100').map((b) => ({ ...b, active: b.until === 0 || b.until > now })) });
     if (p === '/a/suspects') return Response.json({ plays: this.rows('SELECT name, secret, COUNT(*) matches, SUM(kicked) kicks, SUM(shots) shots, SUM(hits) hits, SUM(heads) heads, MAX(sus) maxsus FROM plays WHERE ts>? GROUP BY secret HAVING kicks>0 OR maxsus>6 ORDER BY kicks DESC, maxsus DESC LIMIT 30', now - 7 * DAY) });
+    if (p === '/a/users') {
+      const q = '%' + String(url.searchParams.get('q') || '').replace(/%/g, '').slice(0, 20) + '%';
+      const list = this.rows('SELECT username, name, secret, ts, last FROM accounts WHERE username LIKE ? OR name LIKE ? ORDER BY last DESC LIMIT 60', q, q);
+      for (const u of list) {
+        u.ban = this.banInfo(u.secret, null, null);
+        u.plays = this.sql.exec('SELECT COUNT(*) c FROM plays WHERE secret=?', u.secret).one().c;
+        u.reports = this.sql.exec('SELECT COUNT(*) c FROM reports WHERE target=?', u.secret).one().c;
+      }
+      return Response.json({ users: list, total: this.sql.exec('SELECT COUNT(*) c FROM accounts').one().c });
+    }
+    if (p === '/a/user-reset') {
+      const a = this.rows('SELECT * FROM accounts WHERE secret=?', body.secret)[0]; if (!a) return Response.json({ error: '없는 계정이에요' }, { status: 404 });
+      const raw = crypto.getRandomValues(new Uint8Array(8)), temp = [...raw].map((b) => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('') + '7';
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      this.sql.exec('UPDATE accounts SET salt=?, hash=? WHERE secret=?', b64(salt), await pbkdf(temp, salt), body.secret);
+      this.sql.exec('DELETE FROM psess WHERE secret=?', body.secret); this.log('임시 비밀번호 발급', a.username);
+      return Response.json({ temp });
+    }
+    if (p === '/a/user-rename') {
+      const nm = String(body.name || '').replace(/[<>&"'`]/g, '').trim().slice(0, 12);
+      if (nm.length < 2) return Response.json({ error: '이름은 2자 이상이어야 해요' }, { status: 400 });
+      try { this.sql.exec('UPDATE accounts SET name=?, nl=? WHERE secret=?', nm, nm.toLowerCase(), body.secret); } catch (e) { return Response.json({ error: '이미 쓰는 이름이에요' }, { status: 409 }); }
+      this.log('닉네임 변경', nm); return Response.json({ ok: true });
+    }
+    if (p === '/a/user-delete') {
+      const a = this.rows('SELECT username FROM accounts WHERE secret=?', body.secret)[0];
+      this.sql.exec('DELETE FROM accounts WHERE secret=?', body.secret); this.sql.exec('DELETE FROM psess WHERE secret=?', body.secret); this.sql.exec('DELETE FROM cloud WHERE secret=?', body.secret);
+      this.log('회원 삭제', a ? a.username : ''); return Response.json({ ok: true });
+    }
     if (p === '/a/audit') return Response.json({ rows: this.rows('SELECT ts, action, detail FROM audit ORDER BY ts DESC LIMIT 150') });
     if (p === '/a/stats') {
       const days = this.rows('SELECT day, k, n FROM stats WHERE day>=? ORDER BY day DESC', new Date(now + 9 * 3600000 - 14 * DAY).toISOString().slice(0, 10));
-      return Response.json({ days, accounts: this.sql.exec('SELECT COUNT(*) c FROM codes').one().c, bans: this.sql.exec('SELECT COUNT(*) c FROM bans').one().c });
+      return Response.json({ days, accounts: this.sql.exec('SELECT COUNT(*) c FROM accounts').one().c, bans: this.sql.exec('SELECT COUNT(*) c FROM bans').one().c });
     }
     return new Response('?', { status: 404 });
+  }
+  async acct(p, body, url, now) {
+    const err = (error, code = 400) => Response.json({ error, code }, { status: code });
+    const tokSecret = async (t) => { const r = this.rows('SELECT secret, exp FROM psess WHERE th=?', await sha(String(t || '')))[0]; return r && r.exp > now ? r.secret : null; };
+    const newTok = async (secret) => {
+      const token = b64(crypto.getRandomValues(new Uint8Array(32))).replace(/[+/=]/g, '');
+      this.sql.exec('DELETE FROM psess WHERE exp<?', now);
+      this.sql.exec('INSERT INTO psess VALUES (?,?,?)', await sha(token), secret, now + 30 * DAY); return token;
+    };
+    const cloud = (secret) => { const r = this.rows('SELECT data FROM cloud WHERE secret=?', secret)[0]; return r ? r.data : null; };
+    if (p === '/acct/signup') {
+      const u = String(body.username || ''), pw = String(body.password || '');
+      if (pw.length < 8 || pw.length > 64) return err('비밀번호는 8자 이상이어야 해요');
+      if (!this.rateOk('signup:' + body.ip, 4, 3600000)) return err('가입 시도가 너무 많아요. 잠시 후 다시 해주세요', 429);
+      const act = (v) => v === 0 || v > now;
+      const ib = body.ip && this.rows('SELECT * FROM ipbans WHERE ip=?', body.ip)[0], fb = body.fp && this.rows('SELECT * FROM fpbans WHERE fp=?', body.fp)[0];
+      if ((ib && act(ib.until)) || (fb && act(fb.until))) return err('정지된 기기·네트워크에서는 가입할 수 없어요', 403);
+      const secret = [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, '0')).join(''), salt = crypto.getRandomValues(new Uint8Array(16));
+      try { this.sql.exec('INSERT INTO accounts VALUES (?,?,?,?,?,?,?,?,?,?)', u, u, u.toLowerCase(), secret, b64(salt), await pbkdf(pw, salt), now, now, body.ip || '', body.fp || ''); }
+      catch (e) { return err('이미 사용 중인 아이디예요', 409); }
+      this.bump('signup'); this.sql.exec('INSERT OR REPLACE INTO seen2 VALUES (?,?,?,?)', secret, body.ip || '', body.fp || '', now);
+      return Response.json({ token: await newTok(secret), secret, name: u, data: null });
+    }
+    if (p === '/acct/login') {
+      const u = String(body.username || '').toLowerCase();
+      if (!this.rateOk('plogin:' + body.ip, 20, 600000) || !this.rateOk('pl:' + u, 8, 600000)) return err('시도가 너무 많아요. 10분 뒤에 다시 해주세요', 429);
+      const a = this.rows('SELECT * FROM accounts WHERE username=?', u)[0];
+      if (!a || !same(await pbkdf(String(body.password || ''), unb64(a.salt)), a.hash)) return err('아이디 또는 비밀번호가 올바르지 않아요', 401);
+      this.sql.exec('UPDATE accounts SET last=? WHERE secret=?', now, a.secret);
+      if (body.ip) this.sql.exec('INSERT OR REPLACE INTO seen2 VALUES (?,?,?,?)', a.secret, body.ip, body.fp || '', now);
+      return Response.json({ token: await newTok(a.secret), secret: a.secret, name: a.name, data: cloud(a.secret) });
+    }
+    const secret = await tokSecret(body.token);
+    if (!secret) return err('로그인이 필요해요', 401);
+    const a = this.rows('SELECT * FROM accounts WHERE secret=?', secret)[0];
+    if (!a) return err('로그인이 필요해요', 401);
+    if (p === '/acct/me') { this.sql.exec('UPDATE accounts SET last=? WHERE secret=?', now, secret); return Response.json({ secret, name: a.name, data: cloud(secret) }); }
+    if (p === '/acct/save') {
+      const d = typeof body.data === 'string' ? body.data : '';
+      if (!d || d.length > 40000) return err('저장 데이터가 올바르지 않아요');
+      if (!this.rateOk('save:' + secret, 40, 60000)) return err('잠시 후 다시 해주세요', 429);
+      this.sql.exec('INSERT OR REPLACE INTO cloud VALUES (?,?,?)', secret, d, now); return Response.json({ ok: true });
+    }
+    if (p === '/acct/logout') { this.sql.exec('DELETE FROM psess WHERE th=?', await sha(String(body.token))); return Response.json({ ok: true }); }
+    if (p === '/acct/passwd') {
+      if (!this.rateOk('pw:' + secret, 8, 600000)) return err('잠시 후 다시 해주세요', 429);
+      if (!same(await pbkdf(String(body.old || ''), unb64(a.salt)), a.hash)) return err('현재 비밀번호가 달라요', 401);
+      const nw = String(body.new || ''); if (nw.length < 8 || nw.length > 64) return err('새 비밀번호는 8자 이상이어야 해요');
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      this.sql.exec('UPDATE accounts SET salt=?, hash=? WHERE secret=?', b64(salt), await pbkdf(nw, salt), secret);
+      this.sql.exec('DELETE FROM psess WHERE secret=?', secret);
+      return Response.json({ token: await newTok(secret) });
+    }
+    return err('?', 404);
   }
   firstMatchReward(secret) {
     const r = this.rows('SELECT * FROM refs WHERE invitee=? AND rewarded=0', secret)[0]; if (!r) return;

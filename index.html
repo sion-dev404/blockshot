@@ -30,6 +30,7 @@
     <div class="me">
       <div class="lv"><span id="lvText">Lv.1</span><div class="xpbar"><div id="xpFill"></div></div></div>
       <div class="coin"><span class="cdot"></span><b id="coinText">0</b></div>
+      <button class="btn sm" id="acctBtn">로그인</button>
     </div>
   </header>
   <main id="panel"></main>
@@ -76,6 +77,19 @@
   <div id="lockhint">화면을 클릭하면 마우스가 고정됩니다</div>
 </div>
 
+<div id="auth" class="overlay" hidden>
+  <div class="card" style="max-width:400px">
+    <h2 id="auTitle">로그인</h2>
+    <p id="auMsg" class="hint" style="text-align:left;font-size:13px;color:#475569;margin:0 0 10px"></p>
+    <div class="seg" id="auSeg" style="margin-bottom:12px"><button data-m="login" class="on">로그인</button><button data-m="signup">회원가입</button></div>
+    <div class="field" style="display:block"><input type="text" id="auId" placeholder="아이디 (영문 소문자·숫자·밑줄 3~12자)" maxlength="12" autocomplete="username" autocapitalize="none" style="width:100%;margin-bottom:8px">
+    <input type="password" id="auPw" placeholder="비밀번호 (8자 이상)" maxlength="64" autocomplete="current-password" style="width:100%;margin-bottom:8px">
+    <input type="password" id="auPw2" placeholder="비밀번호 확인" maxlength="64" autocomplete="new-password" style="width:100%;margin-bottom:8px" hidden></div>
+    <p id="auAgree" class="hint" style="text-align:left;font-size:12.5px;color:#475569;margin:0 0 8px" hidden>가입하면 <a href="terms.html" target="_blank">이용약관</a>과 <a href="privacy.html" target="_blank">개인정보처리방침</a>에 동의하는 것으로 봅니다. 만 14세 미만은 보호자의 동의가 필요해요. 아이디가 곧 닉네임이에요.</p>
+    <p id="auErr" style="color:#b91c1c;font-size:13px;min-height:18px;margin:0 0 8px"></p>
+    <div class="row"><button class="btn" id="auNo">닫기</button><button class="btn primary" id="auGo">로그인</button></div>
+  </div>
+</div>
 <div id="consent" class="overlay" hidden>
   <div class="card" style="max-width:460px">
     <h2>온라인 대전 이용 안내</h2>

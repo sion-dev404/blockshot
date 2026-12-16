@@ -26,7 +26,10 @@ function loadSave() {
   return defaults();
 }
 const save = loadSave();
-const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch (e) { } };
+const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch (e) { } schedSync(); };
+var acct = null, syncT = null;
+try { acct = JSON.parse(localStorage.getItem('bs.acct')); } catch (e) { }
+if (acct && acct.secret) { save.id = acct.secret; save.name = acct.name; } else acct = null;
 persist();
 const level = (xp) => Math.floor(Math.sqrt(xp / 60)) + 1;
 const lvStart = (l) => (l - 1) * (l - 1) * 60;
@@ -126,9 +129,72 @@ function bindQuests(p) {
   p.querySelectorAll('[data-q]').forEach((b) => b.addEventListener('click', () => { const x = QUESTS.find((z) => z.id === b.dataset.q); if (!x || q.c[x.id] || (q.p[x.key] || 0) < x.need) return; q.c[x.id] = 1; save.coins += x.coins; persist(); sfx('check'); render(); }));
   const a = p.querySelector('#qAtt'); if (a) a.addEventListener('click', () => { if (q.att) return; q.att = true; save.coins += Math.min(q.streak, 7) * 20; persist(); sfx('check'); render(); });
 }
+// ---- 계정 ----
+function schedSync() { if (!acct) return; clearTimeout(syncT); syncT = setTimeout(pushCloud, 4000); }
+async function pushCloud() {
+  if (!acct) return; clearTimeout(syncT);
+  const d = { ...save }; delete d.id; delete d.name;
+  try { const r = await post('/api/acct/save', { token: acct.token, data: JSON.stringify(d) }); if (r.status === 401) dropAcct(); } catch (e) { }
+}
+function applyRemote(str) {
+  try {
+    const r = JSON.parse(str), d = defaults();
+    Object.assign(save, d, r, { avatar: { ...d.avatar, ...r.avatar }, settings: { ...d.settings, ...r.settings }, id: acct.secret, name: acct.name });
+    try { localStorage.setItem(KEY, JSON.stringify(save)); } catch (e) { }
+  } catch (e) { }
+}
+function dropAcct() {
+  acct = null; localStorage.removeItem('bs.acct'); me = null;
+  const keep = { settings: save.settings, consent: save.consent };
+  Object.assign(save, defaults(), keep); try { localStorage.setItem(KEY, JSON.stringify(save)); } catch (e) { }
+  renderTop(); render();
+}
+function authOk(r, fresh) {
+  acct = { token: r.token, secret: r.secret, name: r.name }; localStorage.setItem('bs.acct', JSON.stringify(acct));
+  if (r.data) applyRemote(r.data); else { save.id = acct.secret; save.name = acct.name; if (fresh) save.consent = Date.now(); persist(); pushCloud(); }
+  save.id = acct.secret; save.name = acct.name; me = null; persist();
+  $('auth').hidden = true; renderTop(); render(); refreshMe(); notice(fresh ? '가입했어요! ' + acct.name + ' 님, 환영합니다' : acct.name + ' 님, 어서 오세요');
+}
+let authMode = 'login', authThen = null;
+function setAuthMode(m) {
+  authMode = m; const su = m === 'signup';
+  document.querySelectorAll('#auSeg button').forEach((b) => b.classList.toggle('on', b.dataset.m === m));
+  $('auTitle').textContent = su ? '회원가입' : '로그인'; $('auGo').textContent = su ? '동의하고 가입' : '로그인';
+  $('auPw2').hidden = !su; $('auAgree').hidden = !su; $('auErr').textContent = '';
+  $('auPw').autocomplete = su ? 'new-password' : 'current-password';
+}
+function openAuth(msg, then) { authThen = then || null; $('auMsg').textContent = msg || ''; setAuthMode('login'); $('auId').value = ''; $('auPw').value = ''; $('auPw2').value = ''; $('auth').hidden = false; setTimeout(() => $('auId').focus(), 50); }
+async function submitAuth() {
+  const id = $('auId').value.trim().toLowerCase(), pw = $('auPw').value, su = authMode === 'signup', err = $('auErr');
+  if (!/^[a-z0-9_]{3,12}$/.test(id)) { err.textContent = '아이디는 영문 소문자·숫자·밑줄 3~12자예요'; return; }
+  if (pw.length < 8) { err.textContent = '비밀번호는 8자 이상이어야 해요'; return; }
+  if (su && pw !== $('auPw2').value) { err.textContent = '비밀번호 확인이 달라요'; return; }
+  $('auGo').disabled = true; err.textContent = '';
+  try {
+    const r = await post(su ? '/api/acct/signup' : '/api/acct/login', { username: id, password: pw, fp: deviceFp });
+    if (r.ok && r.json.token) { const t = authThen; authThen = null; authOk(r.json, su); if (t) setTimeout(t, 400); } else err.textContent = r.json.error || '실패했어요. 잠시 후 다시 해주세요';
+  } catch (e) { err.textContent = '서버에 연결하지 못했어요'; }
+  $('auGo').disabled = false;
+}
+function bindAuth() {
+  $('auSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setAuthMode(b.dataset.m); });
+  $('auGo').addEventListener('click', submitAuth); $('auNo').addEventListener('click', () => { $('auth').hidden = true; });
+  ['auId', 'auPw', 'auPw2'].forEach((i) => $(i).addEventListener('keydown', (e) => { if (e.key === 'Enter') submitAuth(); }));
+  $('acctBtn').addEventListener('click', () => { if (acct) { tab = 'settings'; render(); } else openAuth(''); });
+}
+async function logoutAcct() {
+  await pushCloud(); try { await post('/api/acct/logout', { token: acct.token }); } catch (e) { }
+  dropAcct(); notice('로그아웃했어요');
+}
+async function changePw() {
+  const o = prompt('현재 비밀번호'); if (!o) return; const n = prompt('새 비밀번호 (8자 이상)'); if (!n) return;
+  const r = await post('/api/acct/passwd', { token: acct.token, old: o, new: n });
+  if (r.ok && r.json.token) { acct.token = r.json.token; localStorage.setItem('bs.acct', JSON.stringify(acct)); notice('비밀번호를 바꿨어요. 다른 기기는 다시 로그인해야 해요'); } else alert(r.json.error || '실패했어요');
+}
 function notice(t) { const e = $('lnotice'); e.textContent = t; e.classList.add('on'); setTimeout(() => e.classList.remove('on'), 5000); }
 const inviteLink = () => location.origin + location.pathname + '?inv=' + (me ? me.code : '');
 async function refreshMe() {
+  if (!acct) { me = null; return; }
   try {
     me = await api('/api/me?id=' + save.id + '&name=' + encodeURIComponent(save.name)); save.rating = me.rating; persist();
     const inv = localStorage.getItem('bs.inv');
@@ -152,6 +218,7 @@ function renderTop() {
   const l = level(save.xp), a = lvStart(l), b = lvStart(l + 1);
   $('lvText').textContent = 'Lv.' + l; $('xpFill').style.width = ((save.xp - a) / (b - a) * 100) + '%';
   $('coinText').textContent = save.coins.toLocaleString();
+  $('acctBtn').textContent = acct ? acct.name : '로그인 · 가입'; $('acctBtn').className = 'btn sm' + (acct ? '' : ' primary');
 }
 function swatches(list, cur, key) {
   return `<div class="sw-row">${list.map((c) => `<div class="swc ${c === cur ? 'on' : ''}" data-k="${key}" data-v="${c}" style="background:${hex(c)}"></div>`).join('')}</div>`;
@@ -175,11 +242,11 @@ function render() {
     const r = me ? me.rating : save.rating, t = tierOf(r);
     const opts = (slot, cur) => Object.values(WEAPONS).filter((w) => w.slot === slot).map((w) => `<option value="${w.id}" ${w.id === cur ? 'selected' : ''}>${w.name}</option>`).join('');
     p.innerHTML = `<div class="ph"><h2>랭크 대전</h2><span>3라운드 먼저 이기면 승리 · 레이팅이 오르내려요</span></div>
-    <div class="rk"><div class="rcard"><small>내 레이팅</small><div class="big">${r}<span class="tier" style="background:${t[2]}">${t[1]}</span></div><div class="sub">${me ? `${me.wins}승 ${me.losses}패 · 전체 ${me.rank}위` : '서버에 연결하는 중…'}</div></div>
+    <div class="rk"><div class="rcard"><small>내 레이팅</small><div class="big">${r}<span class="tier" style="background:${t[2]}">${t[1]}</span></div><div class="sub">${me ? `${me.wins}승 ${me.losses}패 · 전체 ${me.rank}위` : acct ? '서버에 연결하는 중…' : '로그인하면 전적과 랭킹이 저장돼요'}</div></div>
     <div class="rcard"><small>무기 선택 (대전에서는 모든 무기가 열려 있어요)</small><div class="lsel" style="margin-top:8px"><span>주무기</span><select data-s="0">${opts('primary', save.duel.lo[0])}</select><span>보조</span><select data-s="1">${opts('secondary', save.duel.lo[1])}</select><span>근접</span><select data-s="2">${opts('melee', save.duel.lo[2])}</select></div></div></div>
     <div class="ph" style="margin-bottom:10px"><div class="seg" id="sizeSeg"><button data-z="1" class="${save.duel.size === 1 ? 'on' : ''}">1 대 1</button><button data-z="2" class="${save.duel.size === 2 ? 'on' : ''}">2 대 2</button></div>
     <div style="display:flex;gap:10px"><button class="btn" id="bPractice">연습 대전 (봇)</button><button class="btn primary" id="bQueue">랭크 매칭 시작</button></div></div>
-    <div style="margin-bottom:16px;border:1px solid var(--line);border-radius:12px;padding:14px 18px"><small style="color:var(--muted);font-weight:700;font-size:12px">친구 초대</small><div style="margin-top:4px;font-size:13px;color:#475569">친구가 링크로 들어와 첫 온라인 대전을 마치면 <b>나 150코인 · 친구 100코인</b> (최대 10명)${me ? ' · 지금까지 ' + me.invited + '명 초대' : ''}</div><div class="invite"><input id="invLink" readonly value="${me ? inviteLink() : '불러오는 중…'}"><button class="btn sm primary" id="invCopy">링크 복사</button><button class="btn sm" id="invShare">공유</button></div></div>
+    <div style="margin-bottom:16px;border:1px solid var(--line);border-radius:12px;padding:14px 18px"><small style="color:var(--muted);font-weight:700;font-size:12px">친구 초대</small><div style="margin-top:4px;font-size:13px;color:#475569">친구가 링크로 들어와 첫 온라인 대전을 마치면 <b>나 150코인 · 친구 100코인</b> (최대 10명)${me ? ' · 지금까지 ' + me.invited + '명 초대' : ''}</div><div class="invite"><input id="invLink" readonly value="${me ? inviteLink() : acct ? '불러오는 중…' : '로그인하면 초대 링크가 생겨요'}"><button class="btn sm primary" id="invCopy">링크 복사</button><button class="btn sm" id="invShare">공유</button></div></div>
     ${questHtml()}
     <div class="sec"><h4>상위 랭킹</h4><table class="lb" id="lb"><tr><td style="color:var(--muted)">불러오는 중…</td></tr></table></div>`;
     bindQuests(p);
@@ -229,12 +296,14 @@ function render() {
     <div class="field"><label>마우스 감도</label><input type="range" id="sSens" min="0.3" max="2.5" step="0.05" value="${s.sens}"><output>${s.sens}</output></div>
     <div class="field"><label>시야각(FOV)</label><input type="range" id="sFov" min="65" max="105" step="1" value="${s.fov}"><output>${s.fov}</output></div>
     <div class="field"><label>효과음 볼륨</label><input type="range" id="sVol" min="0" max="1" step="0.05" value="${s.vol}"><output>${Math.round(s.vol * 100)}%</output></div>
-    <div class="field"><label>닉네임</label><input type="text" id="sName" maxlength="12" value="${save.name}"></div>
+    <div class="field"><label>닉네임</label><input type="text" id="sName" maxlength="12" value="${save.name}" ${acct ? 'disabled' : ''}></div>
+    <div class="field"><label>계정</label>${acct ? '<span style="font-size:13px;color:#475569">' + acct.name + ' 으로 로그인됨 · 진행 상황이 서버에 저장돼요</span><button class="btn sm" id="sPw">비밀번호 변경</button><button class="btn sm" id="sOut">로그아웃</button>' : '<button class="btn sm primary" id="sIn">로그인 · 가입</button>'}</div>
     <div class="field"><label>기본 시점</label><div class="seg"><button data-t="0" class="${!s.tps ? 'on' : ''}">1인칭</button><button data-t="1" class="${s.tps ? 'on' : ''}">3인칭</button></div></div>
     <div class="field"><label>저장 데이터</label><button class="btn sm" id="sReset">진행 상황 초기화</button></div>
-    <div class="help">진행 상황은 이 브라우저에 저장돼요. 직접 만든 월드는 만들기 스튜디오의 <b>월드 코드</b>로 백업하거나 친구에게 보낼 수 있어요.</div>`;
+    <div class="help">로그인하면 진행 상황이 서버에 저장돼 다른 기기에서도 이어서 할 수 있어요. 로그인하지 않으면 이 브라우저에만 저장돼요. 직접 만든 월드는 만들기 스튜디오의 <b>월드 코드</b>로 백업하거나 친구에게 보낼 수 있어요.</div>`;
     const bind = (id, k, fmt = (v) => v) => { const e = $(id); e.addEventListener('input', () => { s[k] = +e.value; e.nextElementSibling.textContent = fmt(+e.value); if (k === 'vol') setVolume(s.vol); persist(); }); };
     bind('sSens', 'sens'); bind('sFov', 'fov'); bind('sVol', 'vol', (v) => Math.round(v * 100) + '%');
+    if ($('sPw')) { $('sPw').addEventListener('click', changePw); $('sOut').addEventListener('click', logoutAcct); } if ($('sIn')) $('sIn').addEventListener('click', () => openAuth(''));
     $('sName').addEventListener('change', (e) => { save.name = e.target.value.replace(/[<>&]/g, '').trim().slice(0, 12) || save.name; e.target.value = save.name; persist(); me = null; refreshMe(); });
     p.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => { s.tps = b.dataset.t === '1'; persist(); render(); }));
     $('sReset').addEventListener('click', () => { if (confirm('코인·무기·아바타 등 모든 진행 상황이 지워집니다. 계속할까요?')) { localStorage.removeItem(KEY); location.reload(); } });
@@ -324,7 +393,7 @@ $('rpSend').addEventListener('click', async () => {
 // 매칭
 function showQueue(title, text) { $('qTitle').textContent = title; $('qText').textContent = text; $('queue').hidden = false; $('qPractice').hidden = true; }
 function hideQueue() { $('queue').hidden = true; clearInterval(qTimer); }
-function startRanked() { needConsent(doRanked); }
+function startRanked() { if (!acct) return openAuth('온라인 랭크 대전은 로그인 후에 할 수 있어요. 가입은 10초면 끝나요.', () => needConsent(doRanked)); needConsent(doRanked); }
 function doRanked() {
   initAudio(); sfx('click'); lastPractice = false; ev('queue', save.id);
   const t0 = Date.now(); showQueue('상대를 찾는 중', '같은 인원을 기다리고 있어요');
@@ -453,7 +522,14 @@ window.__bs = { save, app, input, step: (n = 1, dt = 1 / 60) => { for (let i = 0
 state = 'lobby';
 { const q = new URLSearchParams(location.search).get('inv'); if (q && /^[a-zA-Z0-9]{4,12}$/.test(q)) { if (!localStorage.getItem('bs.inv') && !save.invSent) localStorage.setItem('bs.inv', q); history.replaceState(null, '', location.pathname); } }
 if (!sessionStorage.getItem('bs.v')) { sessionStorage.setItem('bs.v', '1'); ev('visit', save.id); }
-refreshMe();
+bindAuth(); renderTop();
+(async () => {
+  if (acct) {
+    try { const r = await post('/api/acct/me', { token: acct.token }); if (r.status === 401) dropAcct(); else if (r.ok && r.json.data) { applyRemote(r.json.data); renderTop(); render(); } } catch (e) { }
+  }
+  refreshMe();
+})();
+document.addEventListener('visibilitychange', () => { if (document.hidden) pushCloud(); });
 rebuildLobbyAvatar(); drawThumbs(); render();
 setTimeout(() => $('boot').classList.add('off'), 300);
 requestAnimationFrame(frame);

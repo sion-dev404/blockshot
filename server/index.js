@@ -26,10 +26,25 @@ export default {
     const fp = cleanId(url.searchParams.get('fp'));
     if (path === '/api/ping') return json({ ok: true });
     if (path === '/api/top') return env.LADDER.get(env.LADDER.idFromName('main')).fetch('https://l/top').then((r) => new Response(r.body, { headers: { 'content-type': 'application/json', ...CORS } }));
+    if (path.startsWith('/api/acct/') && req.method === 'POST') {
+      const b = await req.json().catch(() => ({})), sub = path.split('/')[3];
+      const out = (r) => json(r, r.error ? (r.code || 400) : 200);
+      if (sub === 'signup') {
+        const u = String(b.username || '').toLowerCase();
+        if (!/^[a-z0-9_]{3,12}$/.test(u)) return json({ error: '아이디는 영문 소문자·숫자·밑줄 3~12자예요' }, 400);
+        if (cleanName(u) !== u) return json({ error: '사용할 수 없는 아이디예요' }, 400);
+        return out(await modCall(env, '/acct/signup', { username: u, password: String(b.password || ''), ip, fp: cleanId(b.fp) }));
+      }
+      if (sub === 'login') return out(await modCall(env, '/acct/login', { username: String(b.username || '').toLowerCase().slice(0, 20), password: String(b.password || '').slice(0, 64), ip, fp: cleanId(b.fp) }));
+      if (['me', 'save', 'logout', 'passwd'].includes(sub)) return out(await modCall(env, '/acct/' + sub, { token: String(b.token || '').slice(0, 64), data: b.data, old: b.old, new: b.new }));
+      return json({ error: '?' }, 404);
+    }
     if (path === '/api/me') {
       const id = cleanId(url.searchParams.get('id')); if (!id) return json({ error: 'id' }, 400);
       if (!(await modCall(env, '/rate?k=me:' + ip + '&limit=40&win=60000')).ok) return json({ error: '요청이 너무 많아요' }, 429);
-      const name = cleanName(url.searchParams.get('name'));
+      const ci = await modCall(env, '/check?secret=' + id);
+      if (ci.noacct) return json({ error: '로그인이 필요해요' }, 401);
+      const name = cleanName(ci.name);
       const [me, code] = await Promise.all([
         env.LADDER.get(env.LADDER.idFromName('main')).fetch('https://l/me?id=' + id + '&name=' + encodeURIComponent(name)).then((r) => r.json()),
         modCall(env, '/code?secret=' + id),
@@ -50,7 +65,9 @@ export default {
       if (!(await modCall(env, '/rate?k=q:' + ip + '&limit=20&win=60000')).ok) return bannedSocket({ reason: '접속 시도가 너무 많아요. 잠시 후 다시 해주세요' });
       const bi = await modCall(env, '/check?secret=' + cleanId(url.searchParams.get('id')) + '&ip=' + ip + '&fp=' + fp);
       if (bi.banned) return bannedSocket(bi);
-      return env.MM.get(env.MM.idFromName('mm')).fetch(req);
+      if (bi.noacct) return bannedSocket({ reason: '온라인 대전은 로그인 후에 할 수 있어요' });
+      const u2 = new URL(req.url); u2.searchParams.set('name', bi.name);
+      return env.MM.get(env.MM.idFromName('mm')).fetch(new Request(u2.toString(), req));
     }
     if (path.startsWith('/api/room/')) {
       const room = cleanId(path.split('/')[3]); if (!room) return new Response('bad', { status: 400 });
@@ -75,7 +92,7 @@ async function adminApi(req, env, url, ip) {
   if (sub === 'login') return call('/auth/login', { username: body && body.username, password: body && body.password, ip });
   const token = req.headers.get('x-token') || '';
   if (sub === 'logout' || sub === 'passwd') return call('/auth/' + sub, body || {}, token);
-  return call('/a/' + sub, body, token);
+  return call('/a/' + sub + url.search, body, token);
 }
 
 // ---------- 매칭 ----------
@@ -154,8 +171,10 @@ export class Room {
         joining = true;
         (async () => {
         const secret = cleanId(m.id); if (!secret) { s.close(1008, 'id'); return; }
-        const bi = await modCall(this.env, '/check?secret=' + secret + '&ip=' + myIp + '&fp=' + cleanId(m.fp)).catch(() => ({ banned: false }));
+        const bi = await modCall(this.env, '/check?secret=' + secret + '&ip=' + myIp + '&fp=' + cleanId(m.fp)).catch(() => ({ banned: false, noacct: true }));
         if (bi.banned) { s.send(JSON.stringify({ t: 'banned', reason: bi.reason, until: bi.until })); s.close(1000, 'banned'); return; }
+        if (bi.noacct) { s.send(JSON.stringify({ t: 'banned', reason: '온라인 대전은 로그인 후에 할 수 있어요' })); s.close(1000, 'noacct'); return; }
+        m.name = bi.name;
         const id = (await sha(secret + ':' + roomName + ':bs-pub')).slice(0, 10);
         if (this.socks.has(id)) { s.close(1008, 'dup'); return; }
         pid = id; this.socks.set(id, s); this.secret.set(id, secret); this.ips.set(id, myIp);
