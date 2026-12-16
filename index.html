@@ -78,6 +78,18 @@
     <div class="row"><button class="btn" id="qCancel">취소</button><button class="btn primary" id="qPractice" hidden>연습 대전 하기</button></div>
   </div>
 </div>
+<div id="report" class="overlay" hidden>
+  <div class="card">
+    <h2>신고하기</h2>
+    <div class="col">
+      <select id="rpTarget"></select>
+      <select id="rpReason"><option value="cheat">핵·에임봇 의심</option><option value="abuse">부적절한 닉네임·행동</option><option value="grief">고의 방해·패배</option><option value="other">기타</option></select>
+      <input type="text" id="rpNote" maxlength="100" placeholder="자세한 내용 (선택, 100자)" style="width:100%">
+      <p class="hint" style="margin:0;text-align:left">운영자가 경기 기록과 함께 직접 확인해요. 허위 신고는 제재될 수 있어요.</p>
+    </div>
+    <div class="row"><button class="btn" id="rpCancel">취소</button><button class="btn primary" id="rpSend">신고 보내기</button></div>
+  </div>
+</div>
 <!-- 일시정지 -->
 <div id="pause" class="overlay" hidden>
   <div class="card">
@@ -91,6 +103,7 @@
         <button class="btn" id="pReset">평지로 초기화</button>
         <button class="btn" id="pPlayCustom">이 월드에서 팀전 플레이</button>
       </div>
+      <button class="btn" id="pReport" hidden>신고하기</button>
       <button class="btn" id="pLeave">로비로 나가기</button>
     </div>
     <p class="hint">Esc로 메뉴를 열고 닫아요</p>
@@ -104,6 +117,7 @@
     <div id="resSub" class="rs"></div>
     <div id="resRows" class="rrows"></div>
     <div id="resReward" class="rreward"></div>
+    <div class="row" style="margin-top:10px"><button class="btn" id="rReport" hidden>신고하기</button></div>
     <div class="row">
       <button class="btn primary" id="rAgain">다시 하기</button>
       <button class="btn" id="rLobby">로비로</button>

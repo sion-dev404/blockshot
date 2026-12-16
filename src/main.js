@@ -4,7 +4,7 @@ import { World, mapArena, mapZombie, mapObby, mapFlat, PALETTE } from './world.j
 import { makeAvatar, lam } from './avatar.js';
 import { WEAPONS, HATS, SKINS, COLORS } from './weapons.js';
 import { initAudio, setVolume, sfx } from './audio.js';
-import { api, findMatch, joinRoom, makePractice } from './net.js';
+import { api, findMatch, joinRoom, makePractice, sendReport } from './net.js';
 
 const $ = (id) => document.getElementById(id);
 const hex = (n) => '#' + n.toString(16).padStart(6, '0');
@@ -239,11 +239,29 @@ function onMatchEnd(res, m) {
   $('resRows').innerHTML = res.rows.map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`).join('');
   $('resReward').innerHTML = `<span>+${res.coins} 코인</span><span class="xp">+${res.xp} XP</span>${l1 > l0 ? `<span class="up">레벨 업! Lv.${l1}</span>` : ''}${res.rating ? `<span class="rt2">레이팅 ${res.rating.old} → ${res.rating.new} (${res.rating.new - res.rating.old >= 0 ? '+' : ''}${res.rating.new - res.rating.old})</span>` : ''}`;
   if (res.rating) { save.rating = res.rating.new; persist(); }
+  const onlineDuel = res.mode === 'duel' && !res.practice && m.duel;
+  reportCtx = onlineDuel ? { room: m.duel.init.room, you: m.duel.init.you, team: m.duel.init.team, players: m.duel.init.players } : null;
+  $('rReport').hidden = !reportCtx;
   $('result').hidden = false; $('hud').hidden = true;
 }
 $('rAgain').addEventListener('click', () => { if (lastMode === 'duel') { toLobby(); lastPractice ? startPractice() : startRanked(); } else startMatch(lastMode); });
 $('rLobby').addEventListener('click', toLobby);
 
+// 신고
+let reportCtx = null;
+function openReport() {
+  if (!reportCtx) return;
+  const others = reportCtx.players.filter((p) => p.id !== reportCtx.you && !p.bot);
+  $('rpTarget').innerHTML = others.map((p) => '<option value="' + p.id + '">' + p.name.replace(/[<>&]/g, '') + (p.team === reportCtx.team ? ' (같은 팀)' : ' (상대 팀)') + '</option>').join('');
+  $('rpNote').value = ''; $('rpSend').disabled = false; $('rpSend').textContent = '신고 보내기'; $('report').hidden = false;
+}
+$('rReport').addEventListener('click', openReport); $('pReport').addEventListener('click', openReport);
+$('rpCancel').addEventListener('click', () => { $('report').hidden = true; });
+$('rpSend').addEventListener('click', async () => {
+  const b = $('rpSend'); b.disabled = true; b.textContent = '보내는 중…';
+  try { await sendReport({ id: save.id, room: reportCtx.room, target: $('rpTarget').value, reason: $('rpReason').value, note: $('rpNote').value }); b.textContent = '신고가 접수됐어요'; sfx('check'); setTimeout(() => { $('report').hidden = true; }, 900); }
+  catch (e) { b.textContent = e.message; setTimeout(() => { b.disabled = false; b.textContent = '신고 보내기'; }, 1800); }
+});
 // 매칭
 function showQueue(title, text) { $('qTitle').textContent = title; $('qText').textContent = text; $('queue').hidden = false; $('qPractice').hidden = true; }
 function hideQueue() { $('queue').hidden = true; clearInterval(qTimer); }
@@ -256,8 +274,9 @@ function startRanked() {
     onMatch: async (room, size) => {
       $('qTitle').textContent = '매칭 완료'; $('qText').textContent = '방에 입장하는 중…'; clearInterval(qTimer);
       try { const { net, init } = await joinRoom(room, size, hello()); hideQueue(); startMatch('duel', { net, init }); }
-      catch (e) { showQueue('입장 실패', e.message); $('qPractice').hidden = false; }
+      catch (e) { showQueue('입장 실패', e.message); $('qPractice').hidden = e.message.includes('정지'); }
     },
+    onBanned: (b) => { clearInterval(qTimer); showQueue('이용이 정지된 계정이에요', (b.reason || '운영 정책 위반') + (b.until ? ' · ' + new Date(b.until).toLocaleString('ko-KR') + '까지' : ' · 영구')); },
     onFail: () => { clearInterval(qTimer); showQueue('서버에 연결하지 못했어요', '잠시 후 다시 시도하거나 연습 대전을 해보세요'); $('qPractice').hidden = false; } });
 }
 function startPractice() { initAudio(); lastPractice = true; hideQueue(); const { net, init } = makePractice(save.duel.size, hello()); startMatch('duel', { net, init, practice: true }); }
@@ -265,7 +284,7 @@ $('qCancel').addEventListener('click', () => { if (queueCtl) queueCtl.cancel(); 
 $('qPractice').addEventListener('click', () => { if (queueCtl) queueCtl.cancel(); startPractice(); });
 
 // 일시정지
-function pauseGame() { if (state !== 'play' || !match || match.over) return; match.paused = true; $('pause').hidden = false; $('buildMenu').hidden = match.mode !== 'build'; input.mouse.left = input.mouse.right = false; }
+function pauseGame() { if (state !== 'play' || !match || match.over) return; match.paused = true; $('pause').hidden = false; const od = match.mode === 'duel' && !match.opts.practice; reportCtx = od ? { room: match.duel.init.room, you: match.duel.init.you, team: match.duel.init.team, players: match.duel.init.players } : null; $('pReport').hidden = !od; $('buildMenu').hidden = match.mode !== 'build'; input.mouse.left = input.mouse.right = false; }
 function resumeGame() { if (!match) return; $('pause').hidden = true; match.paused = false; requestLock(); }
 document.addEventListener('pointerlockchange', () => {
   const locked = document.pointerLockElement === canvas;

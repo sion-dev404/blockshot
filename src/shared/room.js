@@ -64,7 +64,7 @@ function testHit(o, d, p) {
 export class RoomCore {
   constructor(o) {
     this.size = o.size; this.send = o.send; this.onEnd = o.onEnd || (() => {}); this.now = o.now || (() => Date.now() / 1000);
-    this.world = o.world || null; this.onKick = o.onKick || (() => {});
+    this.world = o.world || null; this.onKick = o.onKick || (() => {}); this.onBegin = o.onBegin || (() => {}); this.roomId = o.roomId || '';
     this.P = new Map(); this.phase = 'wait'; this.timer = JOIN_WAIT; this.round = 0; this.score = [0, 0]; this.over = false;
   }
   get need() { return this.size * 2; }
@@ -81,7 +81,8 @@ export class RoomCore {
   }
   begin() {
     const players = this.all().map((p) => this.info(p));
-    for (const p of this.P.values()) if (!p.bot) this.send(p.id, { t: 'init', you: p.id, team: p.team, size: this.size, wins: ROUND_WINS, players });
+    for (const p of this.P.values()) if (!p.bot) this.send(p.id, { t: 'init', you: p.id, team: p.team, size: this.size, wins: ROUND_WINS, players, room: this.roomId });
+    this.onBegin(this.all().map((p) => ({ id: p.id, name: p.name, bot: p.bot })));
     this.startRound();
   }
   startRound() {
@@ -111,6 +112,7 @@ export class RoomCore {
     if (p.sus > SUS_LIMIT && !p.bot) this.kick(p, why);
   }
   kick(p, why) {
+    p.kicked = true; p.why = why;
     this.send(p.id, { t: 'kick', reason: why });
     this.onKick(p.id, why);
     this.removePlayer(p.id);
@@ -219,7 +221,7 @@ export class RoomCore {
   }
   finish(winner, forfeit = false) {
     if (this.over) return; this.over = true; this.phase = 'over';
-    const players = this.all().map((p) => ({ id: p.id, name: p.name, team: p.team, left: p.left, bot: p.bot }));
+    const players = this.all().map((p) => ({ id: p.id, name: p.name, team: p.team, left: p.left, bot: p.bot, stat: p.stat, sus: Math.round(p.sus * 10) / 10, kicked: !!p.kicked, why: p.why || '' }));
     const res = { t: 'end', winner, score: this.score, forfeit, players };
     Promise.resolve(this.onEnd(res)).then((extra) => { this.broadcast({ ...res, rating: extra || {} }); });
   }

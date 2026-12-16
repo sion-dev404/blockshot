@@ -6,8 +6,12 @@
     "bindings": [
       { "name": "MM", "class_name": "Matchmaker" },
       { "name": "ROOM", "class_name": "Room" },
-      { "name": "LADDER", "class_name": "Ladder" }
+      { "name": "LADDER", "class_name": "Ladder" },
+      { "name": "MOD", "class_name": "Mod" }
     ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Matchmaker", "Room", "Ladder"] }]
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Matchmaker", "Room", "Ladder"] },
+    { "tag": "v2", "new_sqlite_classes": ["Mod"] }
+  ]
 }

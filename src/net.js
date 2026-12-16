@@ -5,11 +5,11 @@ export const API = localStorage.getItem('bs.api') || 'https://blockshot-online.h
 const wsBase = () => API.replace(/^http/, 'ws');
 export async function api(path) { const r = await fetch(API + path); if (!r.ok) throw new Error('서버 오류'); return r.json(); }
 
-export function findMatch({ id, name, size, onQueued, onMatch, onFail }) {
+export function findMatch({ id, name, size, onQueued, onMatch, onFail, onBanned }) {
   let done = false;
   let ws;
   try { ws = new WebSocket(`${wsBase()}/api/queue?id=${encodeURIComponent(id)}&name=${encodeURIComponent(name)}&size=${size}`); } catch (e) { setTimeout(() => onFail(e), 0); return { cancel() { } }; }
-  ws.onmessage = (e) => { let m; try { m = JSON.parse(e.data); } catch (x) { return; } if (m.t === 'queued') onQueued && onQueued(m); else if (m.t === 'match') { done = true; onMatch(m.room, m.size); } };
+  ws.onmessage = (e) => { let m; try { m = JSON.parse(e.data); } catch (x) { return; } if (m.t === 'queued') onQueued && onQueued(m); else if (m.t === 'banned') { done = true; onBanned && onBanned(m); } else if (m.t === 'match') { done = true; onMatch(m.room, m.size); } };
   ws.onerror = () => { if (!done) { done = true; onFail(new Error('연결 실패')); } };
   ws.onclose = () => { if (!done) { done = true; onFail(new Error('연결 종료')); } };
   return { cancel() { done = true; try { ws.send('cancel'); ws.close(); } catch (e) { } } };
@@ -31,6 +31,7 @@ export function joinRoom(room, size, hello) {
       let m; try { m = JSON.parse(e.data); } catch (x) { return; }
       if (m.t === 'init' && !settled) { settled = true; resolve({ net, init: m }); return; }
       if (m.t === 'abort' && !settled) { fail('상대가 입장하지 않았어요'); return; }
+      if (m.t === 'banned' && !settled) { fail('이용이 정지된 계정이에요'); return; }
       if (handler) handler(m); else buf.push(m);
     };
     ws.onerror = () => fail('연결 실패');
@@ -64,4 +65,9 @@ export function makePractice(size, hello) {
   }
   const init = buf.shift();
   return { net, init };
+}
+
+export async function sendReport(body) {
+  const r = await fetch(API + '/api/report', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || '신고에 실패했어요'); return j;
 }

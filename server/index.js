@@ -1,9 +1,17 @@
 import { RoomCore } from '../src/shared/room.js';
 import { VoxelWorld, buildDuel } from '../src/voxel.js';
+import { Mod } from './mod.js';
+import { ADMIN_HTML } from './admin.js';
+export { Mod };
 
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' };
 const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', ...CORS } });
 const cleanId = (s) => String(s || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
+const sha = async (t) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+const modStub = (env) => env.MOD.get(env.MOD.idFromName('mod'));
+const modCall = (env, path, body) => modStub(env).fetch('https://m' + path, body ? { method: 'POST', body: JSON.stringify(body) } : undefined).then((r) => r.json());
+function bannedSocket(info) { const [c, s] = Object.values(new WebSocketPair()); s.accept(); s.send(JSON.stringify({ t: 'banned', reason: info.reason, until: info.until })); s.close(1000, 'banned'); return new Response(null, { status: 101, webSocket: c }); }
+const isAdmin = (req, env) => !!env.ADMIN_KEY && req.headers.get('x-admin-key') === env.ADMIN_KEY;
 const cleanName = (s) => String(s || '플레이어').replace(/[<>&"'`]/g, '').trim().slice(0, 12) || '플레이어';
 
 export default {
@@ -17,10 +25,29 @@ export default {
       const r = await env.LADDER.get(env.LADDER.idFromName('main')).fetch('https://l/me?id=' + id + '&name=' + encodeURIComponent(cleanName(url.searchParams.get('name'))));
       return new Response(r.body, { headers: { 'content-type': 'application/json', ...CORS } });
     }
-    if (url.pathname === '/api/queue') return env.MM.get(env.MM.idFromName('mm')).fetch(req);
+    if (url.pathname === '/api/report' && req.method === 'POST') {
+      let b; try { b = await req.json(); } catch (e) { return json({ error: '잘못된 요청' }, 400); }
+      const r = await modCall(env, '/report', { room: cleanId(b.room), reporter: cleanId(b.id), target: cleanId(b.target), reason: String(b.reason), note: String(b.note || '').replace(/[<>]/g, '') });
+      return json(r, r.error ? 400 : 200);
+    }
+    if (url.pathname === '/admin') return new Response(ADMIN_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'x-robots-tag': 'noindex' } });
+    if (url.pathname.startsWith('/api/admin/')) {
+      if (!isAdmin(req, env)) return json({ error: 'unauthorized' }, 401);
+      const body = req.method === 'POST' ? await req.json() : null;
+      const r = await modStub(env).fetch('https://m/a/' + url.pathname.split('/')[3], body ? { method: 'POST', body: JSON.stringify(body) } : undefined);
+      return new Response(r.body, { headers: { 'content-type': 'application/json', ...CORS } });
+    }
+    if (url.pathname === '/api/queue') {
+      const ip = await sha((req.headers.get('CF-Connecting-IP') || '') + ':bs-ip-salt').then((h) => h.slice(0, 20));
+      const bi = await modCall(env, '/check?secret=' + cleanId(url.searchParams.get('id')) + '&ip=' + ip);
+      if (bi.banned) return bannedSocket(bi);
+      return env.MM.get(env.MM.idFromName('mm')).fetch(req);
+    }
     if (url.pathname.startsWith('/api/room/')) {
       const room = cleanId(url.pathname.split('/')[3]); if (!room) return new Response('bad', { status: 400 });
-      return env.ROOM.get(env.ROOM.idFromName(room)).fetch(req);
+      const ip = await sha((req.headers.get('CF-Connecting-IP') || '') + ':bs-ip-salt').then((h) => h.slice(0, 20));
+      const h = new Headers(req.headers); h.set('x-ip', ip); h.set('x-room', room);
+      return env.ROOM.get(env.ROOM.idFromName(room)).fetch(new Request(req, { headers: h }));
     }
     return new Response('블록샷 온라인 서버', { headers: CORS });
   },
@@ -59,7 +86,7 @@ export class Matchmaker {
 // ---------- 방 ----------
 export class Room {
   constructor(state, env) {
-    this.env = env; this.core = null; this.socks = new Map(); this.timer = null;
+    this.env = env; this.core = null; this.socks = new Map(); this.timer = null; this.secret = new Map(); this.ips = new Map(); this.roomName = '';
   }
   async fetch(req) {
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('ws only', { status: 426 });
@@ -67,7 +94,8 @@ export class Room {
     const size = url.searchParams.get('size') === '2' ? 2 : 1;
     if (!this.core) {
       this.core = new RoomCore({
-        size, world: buildDuel(new VoxelWorld()),
+        size, world: buildDuel(new VoxelWorld()), roomId: req.headers.get('x-room') || '',
+        onBegin: (players) => { this.roomName = req.headers.get('x-room') || ''; modCall(this.env, '/roster', { room: this.roomName, players: players.filter((p) => !p.bot).map((p) => ({ pub: p.id, secret: this.secret.get(p.id), name: p.name, ip: this.ips.get(p.id) })) }).catch(() => { }); },
         onKick: (id) => { const w = this.socks.get(id); if (w) setTimeout(() => { try { w.close(1008, 'kick'); } catch (e) { } }, 300); },
         send: (id, m) => { const w = this.socks.get(id); if (w && w.readyState === 1) w.send(JSON.stringify(m)); },
         onEnd: (res) => this.report(res),
@@ -76,17 +104,25 @@ export class Room {
       this.timer = setInterval(() => { const n = Date.now(); this.core.tick((n - last) / 1000); last = n; if (this.core.over && !this.socks.size) clearInterval(this.timer); }, 100);
     }
     const [c, s] = Object.values(new WebSocketPair()); s.accept();
-    let pid = null;
+    let pid = null, joining = false;
+    const myIp = req.headers.get('x-ip') || '', roomName = req.headers.get('x-room') || '';
     let cnt = 0, win = Date.now();
     s.addEventListener('message', (ev) => {
       if (typeof ev.data !== 'string' || ev.data.length > 2000) return;
       const nw = Date.now(); if (nw - win > 1000) { win = nw; cnt = 0; } if (++cnt > 160) { if (cnt === 161) s.close(1008, 'rate'); return; }
       let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
-      if (m.t === 'hello' && !pid) {
-        const id = cleanId(m.id); if (!id || this.socks.has(id)) { s.close(1008, 'id'); return; }
-        pid = id; this.socks.set(id, s);
+      if (m.t === 'hello' && !pid && !joining) {
+        joining = true;
+        (async () => {
+        const secret = cleanId(m.id); if (!secret) { s.close(1008, 'id'); return; }
+        const bi = await modCall(this.env, '/check?secret=' + secret + '&ip=' + myIp).catch(() => ({ banned: false }));
+        if (bi.banned) { s.send(JSON.stringify({ t: 'banned', reason: bi.reason, until: bi.until })); s.close(1000, 'banned'); return; }
+        const id = (await sha(secret + ':' + roomName + ':bs-pub')).slice(0, 10);
+        if (this.socks.has(id)) { s.close(1008, 'dup'); return; }
+        pid = id; this.socks.set(id, s); this.secret.set(id, secret); this.ips.set(id, myIp);
         const look = { skin: m.look?.skin | 0, shirt: m.look?.shirt | 0, pants: m.look?.pants | 0, hat: String(m.look?.hat || 'none').slice(0, 10) };
         if (!this.core.addPlayer(id, cleanName(m.name), look, m.lo)) { s.send(JSON.stringify({ t: 'abort' })); s.close(1000, 'full'); }
+        })();
       } else if (pid) this.core.handle(pid, m);
     });
     const leave = () => { if (pid) { this.socks.delete(pid); this.core.removePlayer(pid); } if (!this.socks.size) clearInterval(this.timer); };
@@ -94,12 +130,13 @@ export class Room {
     return new Response(null, { status: 101, webSocket: c });
   }
   async report(res) {
-    const humans = res.players;
-    const win = humans.filter((p) => p.team === res.winner && !p.left).map((p) => ({ id: p.id, name: p.name }));
-    const lose = humans.filter((p) => p.team !== res.winner || p.left).map((p) => ({ id: p.id, name: p.name }));
+    const humans = res.players.map((p) => ({ ...p, secret: this.secret.get(p.id) || p.id }));
+    modCall(this.env, '/play', { room: this.roomName, players: humans.map((p) => ({ secret: p.secret, name: p.name, shots: p.stat.shots, hits: p.stat.hits, heads: p.stat.heads, sus: p.sus, kicked: p.kicked, why: p.why })) }).catch(() => { });
+    const win = humans.filter((p) => p.team === res.winner && !p.left).map((p) => ({ id: p.secret, name: p.name }));
+    const lose = humans.filter((p) => p.team !== res.winner || p.left).map((p) => ({ id: p.secret, name: p.name }));
     try {
       const r = await this.env.LADDER.get(this.env.LADDER.idFromName('main')).fetch('https://l/report', { method: 'POST', body: JSON.stringify({ win, lose }) });
-      return await r.json();
+      const ratings = await r.json(); const out = {}; for (const [pub, sec] of this.secret) if (ratings[sec]) out[pub] = ratings[sec]; return out;
     } catch (e) { return {}; }
   }
 }
