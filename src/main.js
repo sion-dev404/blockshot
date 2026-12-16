@@ -91,6 +91,41 @@ let tab = 'ranked', me = null, queueCtl = null, lastPractice = false, qTimer = n
 const TIERS = [[1100, '브론즈', '#b45309'], [1250, '실버', '#64748b'], [1400, '골드', '#ca8a04'], [1550, '플래티넘', '#0891b2'], [99999, '다이아', '#7c3aed']];
 const tierOf = (r) => TIERS.find((t) => r < t[0]);
 function hello() { return { id: save.id, name: save.name, look: { skin: save.avatar.skin, shirt: save.avatar.shirt, pants: save.avatar.pants, hat: save.avatar.hat }, lo: save.duel.lo, fp: deviceFp }; }
+// ---- 일일 퀘스트·출석 ----
+const QUESTS = [
+  { id: 'play', text: '랭크 대전 2경기 마치기', need: 2, coins: 120, key: 'play' },
+  { id: 'win', text: '랭크 대전 1승 하기', need: 1, coins: 180, key: 'win' },
+  { id: 'prac', text: '연습 대전 1경기 마치기', need: 1, coins: 50, key: 'prac' },
+];
+const dkey = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+function quest() {
+  const t = dkey(new Date());
+  if (!save.q || save.q.d !== t) {
+    const prev = save.q && save.q.d, yk = dkey(new Date(Date.now() - 864e5));
+    save.q = { d: t, p: {}, c: {}, streak: prev === yk ? (save.q.streak || 0) + 1 : 1, att: false };
+    persist();
+  }
+  return save.q;
+}
+function questProgress(res) {
+  if (res.mode !== 'duel' || !res.rows || !res.rows.length) return;
+  const q = quest(), k = res.practice ? 'prac' : 'play';
+  q.p[k] = (q.p[k] || 0) + 1;
+  if (!res.practice && res.win) q.p.win = (q.p.win || 0) + 1;
+  persist();
+}
+function questHtml() {
+  const q = quest(), bonus = Math.min(q.streak, 7) * 20;
+  const rows = QUESTS.map((x) => { const p = Math.min(q.p[x.key] || 0, x.need), done = p >= x.need;
+    return '<div class="qrow"><span>' + x.text + ' <small>(' + p + '/' + x.need + ')</small></span>' + (q.c[x.id] ? '<b class="qd">받음</b>' : done ? '<button class="btn sm primary" data-q="' + x.id + '">+' + x.coins + ' 코인 받기</button>' : '<small>+' + x.coins + ' 코인</small>') + '</div>'; }).join('');
+  const att = q.att ? '<b class="qd">출석 완료</b>' : '<button class="btn sm primary" id="qAtt">출석 +' + bonus + ' 코인</button>';
+  return '<div style="margin-bottom:16px;border:1px solid var(--line);border-radius:12px;padding:14px 18px"><div style="display:flex;justify-content:space-between;align-items:center"><small style="color:var(--muted);font-weight:700;font-size:12px">오늘의 퀘스트</small><span style="font-size:12px;color:#475569">연속 출석 ' + q.streak + '일 ' + att + '</span></div>' + rows + '</div>';
+}
+function bindQuests(p) {
+  const q = quest();
+  p.querySelectorAll('[data-q]').forEach((b) => b.addEventListener('click', () => { const x = QUESTS.find((z) => z.id === b.dataset.q); if (!x || q.c[x.id] || (q.p[x.key] || 0) < x.need) return; q.c[x.id] = 1; save.coins += x.coins; persist(); sfx('check'); render(); }));
+  const a = p.querySelector('#qAtt'); if (a) a.addEventListener('click', () => { if (q.att) return; q.att = true; save.coins += Math.min(q.streak, 7) * 20; persist(); sfx('check'); render(); });
+}
 function notice(t) { const e = $('lnotice'); e.textContent = t; e.classList.add('on'); setTimeout(() => e.classList.remove('on'), 5000); }
 const inviteLink = () => location.origin + location.pathname + '?inv=' + (me ? me.code : '');
 async function refreshMe() {
@@ -145,7 +180,9 @@ function render() {
     <div class="ph" style="margin-bottom:10px"><div class="seg" id="sizeSeg"><button data-z="1" class="${save.duel.size === 1 ? 'on' : ''}">1 대 1</button><button data-z="2" class="${save.duel.size === 2 ? 'on' : ''}">2 대 2</button></div>
     <div style="display:flex;gap:10px"><button class="btn" id="bPractice">연습 대전 (봇)</button><button class="btn primary" id="bQueue">랭크 매칭 시작</button></div></div>
     <div style="margin-bottom:16px;border:1px solid var(--line);border-radius:12px;padding:14px 18px"><small style="color:var(--muted);font-weight:700;font-size:12px">친구 초대</small><div style="margin-top:4px;font-size:13px;color:#475569">친구가 링크로 들어와 첫 온라인 대전을 마치면 <b>나 150코인 · 친구 100코인</b> (최대 10명)${me ? ' · 지금까지 ' + me.invited + '명 초대' : ''}</div><div class="invite"><input id="invLink" readonly value="${me ? inviteLink() : '불러오는 중…'}"><button class="btn sm primary" id="invCopy">링크 복사</button><button class="btn sm" id="invShare">공유</button></div></div>
+    ${questHtml()}
     <div class="sec"><h4>상위 랭킹</h4><table class="lb" id="lb"><tr><td style="color:var(--muted)">불러오는 중…</td></tr></table></div>`;
+    bindQuests(p);
     p.querySelectorAll('select[data-s]').forEach((s) => s.addEventListener('change', () => { save.duel.lo[+s.dataset.s] = s.value; persist(); }));
     p.querySelectorAll('#sizeSeg button').forEach((b) => b.addEventListener('click', () => { save.duel.size = +b.dataset.z; persist(); sfx('click'); render(); }));
     $('invCopy').addEventListener('click', async () => { if (!me) return; try { await navigator.clipboard.writeText(inviteLink()); notice('초대 링크를 복사했어요'); ev('share', save.id); } catch (e) { $('invLink').select(); } });
@@ -239,7 +276,7 @@ function onMatchEnd(res, m) {
   if (state !== 'play') return;
   if (document.pointerLockElement) document.exitPointerLock();
   const l0 = level(save.xp);
-  save.coins += res.coins; save.xp += res.xp;
+  save.coins += res.coins; save.xp += res.xp; questProgress(res);
   if (res.mode === 'obby' && res.best && (!save.obbyBest || res.best < save.obbyBest)) save.obbyBest = res.best;
   if (res.mode === 'zombie' && res.best > save.zBest) save.zBest = res.best;
   persist();

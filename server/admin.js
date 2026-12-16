@@ -37,4 +37,12 @@ async function load(){show(true);const m=$('m');
  if(tab==='pw'){m.innerHTML='<div class="card box"><h3>비밀번호 변경</h3><input id="o" type="password" placeholder="현재 비밀번호"><input id="n" type="password" placeholder="새 비밀번호 (10자 이상)"><div class="err" id="e"></div><button class="a p" id="go">변경</button></div>';$('go').onclick=async()=>{const r=await api('passwd',{old:$('o').value,new:$('n').value});if(r.j.token){tok=r.j.token;sessionStorage.setItem('t',tok);$('e').style.color='#16a34a';$('e').textContent='변경했어요'}else $('e').textContent=r.j.error||'실패'}}
 }
 start();
+
+let lastN=-1;
+async function poll(){if(!tok)return;try{const d=(await api('reports')).j;const n=(d.reports||[]).filter(t=>!t.ban||!t.ban.banned).length;
+ document.title=(n?'('+n+') ':'')+'운영 · 블록샷';
+ if(lastN>=0&&n>lastN&&window.Notification&&Notification.permission==='granted'){new Notification('새 신고가 들어왔습니다',{body:'처리 대기 '+n+'건'});}
+ lastN=n;}catch(e){}}
+setInterval(poll,45000);poll();
+if(window.Notification&&Notification.permission==='default'){document.addEventListener('click',()=>{if(Notification.permission==='default')Notification.requestPermission()},{once:true});}
 </script></body></html>`;

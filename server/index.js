@@ -80,12 +80,14 @@ async function adminApi(req, env, url, ip) {
 
 // ---------- 매칭 ----------
 export class Matchmaker {
-  constructor(state, env) { this.q = { 1: [], 2: [] }; }
+  constructor(state, env) { this.env = env; this.q = { 1: [], 2: [] }; this.iv = null; }
   async fetch(req) {
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('ws only', { status: 426 });
     const url = new URL(req.url);
     const size = url.searchParams.get('size') === '2' ? 2 : 1;
     const entry = { id: cleanId(url.searchParams.get('id')), name: cleanName(url.searchParams.get('name')), size };
+    entry.r = 1000; entry.t = Date.now();
+    try { const lr = await this.env.LADDER.get(this.env.LADDER.idFromName('main')).fetch('https://l/me?id=' + entry.id + '&name=' + encodeURIComponent(entry.name)).then((x) => x.json()); if (lr && Number.isFinite(lr.rating)) entry.r = lr.rating; } catch (x) { }
     const [c, s] = Object.values(new WebSocketPair()); s.accept(); entry.ws = s;
     // 같은 사람이 중복으로 대기열에 있으면 이전 것을 제거
     this.q[size] = this.q[size].filter((e) => { if (e.id === entry.id) { try { e.ws.close(1000, 'dup'); } catch (x) { } return false; } return true; });
@@ -98,13 +100,25 @@ export class Matchmaker {
     return new Response(null, { status: 101, webSocket: c });
   }
   tryMatch(size) {
-    const need = size * 2;
+    const need = size * 2, now = Date.now();
     this.q[size] = this.q[size].filter((e) => e.ws.readyState === 1);
-    while (this.q[size].length >= need) {
-      const group = this.q[size].splice(0, need);
+    // 비슷한 실력끼리: 허용 격차는 100에서 시작해 1초에 25씩 넓어지고, 25초 뒤에는 제한이 없습니다.
+    const gap = (e) => ((now - e.t) / 1000 >= 25 ? 1e9 : 100 + 25 * ((now - e.t) / 1000));
+    for (;;) {
+      const sorted = [...this.q[size]].sort((a, b) => a.r - b.r);
+      let found = null;
+      for (let k = 0; k + need <= sorted.length && !found; k++) {
+        const g = sorted.slice(k, k + need), spread = g[need - 1].r - g[0].r;
+        if (spread <= Math.max(...g.map(gap))) found = g;
+      }
+      if (!found) break;
+      this.q[size] = this.q[size].filter((e) => !found.includes(e));
       const room = crypto.randomUUID().replace(/-/g, '').slice(0, 10);
-      for (const e of group) { try { e.ws.send(JSON.stringify({ t: 'match', room, size })); e.ws.close(1000, 'matched'); } catch (x) { } }
+      for (const e of found) { try { e.ws.send(JSON.stringify({ t: 'match', room, size })); e.ws.close(1000, 'matched'); } catch (x) { } }
     }
+    const waiting = this.q[1].length + this.q[2].length;
+    if (waiting && !this.iv) this.iv = setInterval(() => { this.tryMatch(1); this.tryMatch(2); }, 2000);
+    else if (!waiting && this.iv) { clearInterval(this.iv); this.iv = null; }
   }
 }
 

@@ -147,7 +147,28 @@ export class RoomCore {
     p.pos.x = x; p.pos.y = y; p.pos.z = z;
     p.hist.push({ t, x, y, z }); while (p.hist.length && p.hist[0].t < t - 1) p.hist.shift();
     if (m.w && p.lo.includes(m.w)) p.curW = m.w;
-    this.broadcast({ t: 'st', id: p.id, x, y, z, yaw: +m.yaw, pitch: +m.pitch, w: p.curW, a: 1 }, p.id);
+    this.sendState(p, { t: 'st', id: p.id, x, y, z, yaw: +m.yaw, pitch: +m.pitch, w: p.curW, a: 1 });
+  }
+  // 투시 방지: 상대 위치는 내 편 누구에게도 보이지 않는 동안에는 보내지 않습니다.
+  seen(viewer, p, t) {
+    if (!this.world) return true;
+    const pts = [p.pos.y + 0.2, p.pos.y + 0.9, p.pos.y + 1.7];
+    for (const v of this.P.values()) {
+      if (v.team !== viewer.team || !v.alive || v.left) continue;
+      for (const py of pts) if (this.world.los(v.pos.x, v.pos.y + EYE, v.pos.z, p.pos.x, py, p.pos.z)) return true;
+    }
+    return false;
+  }
+  sendState(p, msg) {
+    const t = this.now();
+    p.vis = p.vis || {};
+    for (const q of this.P.values()) {
+      if (q.id === p.id || q.left || q.bot) continue;
+      if (q.team === p.team) { this.send(q.id, msg); continue; }
+      if (this.seen(q, p, t)) { p.vis[q.id] = t; this.send(q.id, msg); }
+      else if (t - (p.vis[q.id] ?? -9) < 0.3) this.send(q.id, msg);
+      else if (p.vis[q.id] !== -1) { p.vis[q.id] = -1; this.send(q.id, { t: 'st', id: p.id, hid: 1 }); }
+    }
   }
   onReload(p, m) {
     if (this.phase !== 'live') return;

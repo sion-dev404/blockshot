@@ -328,7 +328,7 @@ export class Match {
   netMsg(m) {
     const D = this.duel;
     switch (m.t) {
-      case 'st': { const a = this.byId.get(m.id); if (!a || a.isPlayer || !a.alive) return; a.tgt = m; if (m.w && a.weapon && a.weapon.id !== m.w) { const i = a.inv.findIndex((x) => x.id === m.w); if (i >= 0) { a.cur = i; this.syncWeaponVisual(a); } } break; }
+      case 'st': { const a = this.byId.get(m.id); if (!a || a.isPlayer || !a.alive) return; if (m.hid) { a.hidden = true; a.av.root.visible = false; return; } if (a.hidden) { a.hidden = false; a.av.root.visible = true; a.pos.x = m.x; a.pos.y = m.y; a.pos.z = m.z; } a.tgt = m; if (m.w && a.weapon && a.weapon.id !== m.w) { const i = a.inv.findIndex((x) => x.id === m.w); if (i >= 0) { a.cur = i; this.syncWeaponVisual(a); } } break; }
       case 'shot': { const a = this.byId.get(m.id); if (!a || a.isPlayer) return; if (WEAPONS[m.w] && WEAPONS[m.w].type === 'melee') { a.av.swing = 0.25; this.soundAt('knife', a.pos); break; } a.av.doFlash(); a.av.swing = 0.12; this.fx.tracer(new THREE.Vector3(m.ox, m.oy, m.oz), new THREE.Vector3(m.ex, m.ey, m.ez), 0xffd9a0); this.soundAt(m.w, a.pos, 0.9); break; }
       case 'hp': this.netHp(m); break;
       case 'fix': { const P = this.player; P.pos.set(m.x, m.y, m.z); P.vel.set(0, 0, 0); break; }
@@ -337,7 +337,7 @@ export class Match {
         D.round = m.n; D.score = m.score; D.live = false; this.frozen = 999; D.time = 90;
         for (const a of this.actors) {
           const sp = m.spawns[a.id]; if (!sp) continue;
-          a.alive = true; a.hp = a.maxHp; a.deadT = 0; a.av.root.rotation.x = 0; a.tgt = null;
+          a.alive = true; a.hp = a.maxHp; a.deadT = 0; a.av.root.rotation.x = 0; a.tgt = null; a.hidden = false; a.av.root.visible = true;
           this.spawnAt(a, sp[0], sp[1]); a.yaw = sp[2]; a.pitch = 0; this.giveLoadout(a, a.lo); a.invuln = 0;
           if (a.ai) { a.ai.target = null; a.ai.last = null; }
           if (a.isPlayer) { $('deathmsg').classList.remove('on'); this.kick = 0; this.deathInfo = null; }
@@ -737,7 +737,7 @@ export class Match {
       if (a.isPlayer) continue;
       if (!a.tag) { a.tag = document.createElement('div'); a.tag.className = 'tag ' + (a.team === this.player.team ? 'ally' : 'foe'); a.tag.innerHTML = '<span></span><i><b></b></i>'; a.tag.firstChild.textContent = a.realName || a.name; box.appendChild(a.tag); }
       v.set(a.pos.x, a.pos.y + 2.15 * a.scale, a.pos.z).project(this.cam);
-      const show = a.alive && v.z < 1 && Math.abs(v.x) < 1.1 && this.world.los(this.cam.position.x, this.cam.position.y, this.cam.position.z, a.pos.x, a.pos.y + 1.2, a.pos.z) || (a.alive && a.team === this.player.team && v.z < 1);
+      const show = !a.hidden && a.alive && v.z < 1 && Math.abs(v.x) < 1.1 && this.world.los(this.cam.position.x, this.cam.position.y, this.cam.position.z, a.pos.x, a.pos.y + 1.2, a.pos.z) || (a.alive && a.team === this.player.team && v.z < 1);
       a.tag.style.display = show ? '' : 'none';
       if (show) { a.tag.style.left = ((v.x + 1) / 2 * innerWidth) + 'px'; a.tag.style.top = ((1 - v.y) / 2 * innerHeight) + 'px'; a.tag.lastChild.firstChild.style.width = Math.max(0, a.hp / a.maxHp * 100) + '%'; }
     }
