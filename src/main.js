@@ -4,7 +4,7 @@ import { World, mapArena, mapZombie, mapObby, mapFlat, PALETTE } from './world.j
 import { makeAvatar, lam } from './avatar.js';
 import { WEAPONS, HATS, SKINS, COLORS } from './weapons.js';
 import { initAudio, setVolume, sfx } from './audio.js';
-import { api, findMatch, joinRoom, makePractice, sendReport } from './net.js';
+import { api, findMatch, joinRoom, makePractice, sendReport, deviceFp, ev, post } from './net.js';
 
 const $ = (id) => document.getElementById(id);
 const hex = (n) => '#' + n.toString(16).padStart(6, '0');
@@ -90,8 +90,16 @@ let tab = 'ranked', me = null, queueCtl = null, lastPractice = false, qTimer = n
 
 const TIERS = [[1100, '브론즈', '#b45309'], [1250, '실버', '#64748b'], [1400, '골드', '#ca8a04'], [1550, '플래티넘', '#0891b2'], [99999, '다이아', '#7c3aed']];
 const tierOf = (r) => TIERS.find((t) => r < t[0]);
-function hello() { return { id: save.id, name: save.name, look: { skin: save.avatar.skin, shirt: save.avatar.shirt, pants: save.avatar.pants, hat: save.avatar.hat }, lo: save.duel.lo }; }
-async function refreshMe() { try { me = await api('/api/me?id=' + save.id + '&name=' + encodeURIComponent(save.name)); save.rating = me.rating; persist(); } catch (e) { me = null; } if (tab === 'ranked' && state === 'lobby') render(); }
+function hello() { return { id: save.id, name: save.name, look: { skin: save.avatar.skin, shirt: save.avatar.shirt, pants: save.avatar.pants, hat: save.avatar.hat }, lo: save.duel.lo, fp: deviceFp }; }
+function notice(t) { const e = $('lnotice'); e.textContent = t; e.classList.add('on'); setTimeout(() => e.classList.remove('on'), 5000); }
+const inviteLink = () => location.origin + location.pathname + '?inv=' + (me ? me.code : '');
+async function refreshMe() {
+  try {
+    me = await api('/api/me?id=' + save.id + '&name=' + encodeURIComponent(save.name)); save.rating = me.rating; persist();
+    const inv = localStorage.getItem('bs.inv');
+    if (inv && !save.invSent) { save.invSent = true; persist(); const r = await post('/api/invite', { id: save.id, code: inv }); if (r.ok) notice('초대 링크로 오셨네요! 첫 온라인 대전을 마치면 100코인을 받아요'); }
+    if (me.pending > 0) { const r = await post('/api/claim', { id: save.id }); if (r.json.coins) { save.coins += r.json.coins; persist(); renderTop(); notice('초대 보상 ' + r.json.coins + '코인을 받았어요!'); } }
+  } catch (e) { me = null; } if (tab === 'ranked' && state === 'lobby') render(); }
 const MODES = [
   { id: 'tdm', name: '팀 데스매치', tag: '5 대 5 · 봇 대전', desc: '아군 4명과 함께 30킬을 먼저 채우세요. 크로스 아레나에서 벌어지는 정통 팀전입니다.', map: 'arena' },
   { id: 'gungame', name: '총기 진급전', tag: '8인 개인전', desc: '한 명을 처치할 때마다 다음 무기로 진급해요. 마지막은 검 한 방!', map: 'arena' },
@@ -136,9 +144,12 @@ function render() {
     <div class="rcard"><small>무기 선택 (대전에서는 모든 무기가 열려 있어요)</small><div class="lsel" style="margin-top:8px"><span>주무기</span><select data-s="0">${opts('primary', save.duel.lo[0])}</select><span>보조</span><select data-s="1">${opts('secondary', save.duel.lo[1])}</select><span>근접</span><select data-s="2">${opts('melee', save.duel.lo[2])}</select></div></div></div>
     <div class="ph" style="margin-bottom:10px"><div class="seg" id="sizeSeg"><button data-z="1" class="${save.duel.size === 1 ? 'on' : ''}">1 대 1</button><button data-z="2" class="${save.duel.size === 2 ? 'on' : ''}">2 대 2</button></div>
     <div style="display:flex;gap:10px"><button class="btn" id="bPractice">연습 대전 (봇)</button><button class="btn primary" id="bQueue">랭크 매칭 시작</button></div></div>
+    <div style="margin-bottom:16px;border:1px solid var(--line);border-radius:12px;padding:14px 18px"><small style="color:var(--muted);font-weight:700;font-size:12px">친구 초대</small><div style="margin-top:4px;font-size:13px;color:#475569">친구가 링크로 들어와 첫 온라인 대전을 마치면 <b>나 150코인 · 친구 100코인</b> (최대 10명)${me ? ' · 지금까지 ' + me.invited + '명 초대' : ''}</div><div class="invite"><input id="invLink" readonly value="${me ? inviteLink() : '불러오는 중…'}"><button class="btn sm primary" id="invCopy">링크 복사</button><button class="btn sm" id="invShare">공유</button></div></div>
     <div class="sec"><h4>상위 랭킹</h4><table class="lb" id="lb"><tr><td style="color:var(--muted)">불러오는 중…</td></tr></table></div>`;
     p.querySelectorAll('select[data-s]').forEach((s) => s.addEventListener('change', () => { save.duel.lo[+s.dataset.s] = s.value; persist(); }));
     p.querySelectorAll('#sizeSeg button').forEach((b) => b.addEventListener('click', () => { save.duel.size = +b.dataset.z; persist(); sfx('click'); render(); }));
+    $('invCopy').addEventListener('click', async () => { if (!me) return; try { await navigator.clipboard.writeText(inviteLink()); notice('초대 링크를 복사했어요'); ev('share', save.id); } catch (e) { $('invLink').select(); } });
+    $('invShare').addEventListener('click', () => shareText('블록샷에서 같이 1대1 해요! 설치·가입 없이 링크만 누르면 바로 시작: ' + (me ? inviteLink() : location.href)));
     $('bQueue').addEventListener('click', startRanked); $('bPractice').addEventListener('click', startPractice);
     api('/api/top').then((rows) => { const el = $('lb'); if (!el) return; el.innerHTML = '<tr><th>순위</th><th>이름</th><th>레이팅</th><th>전적</th></tr>' + (rows.length ? rows.map((x, i) => `<tr class="${x.name === save.name ? 'mine' : ''}"><td>${i + 1}</td><td>${x.name}</td><td>${x.rating}</td><td>${x.wins}승 ${x.losses}패</td></tr>`).join('') : '<tr><td colspan=4 style="color:var(--muted)">아직 랭킹이 비어 있어요. 첫 번째 주인공이 되어보세요!</td></tr>'); }).catch(() => { const el = $('lb'); if (el) el.innerHTML = '<tr><td style="color:var(--muted)">서버에 연결할 수 없어요. 연습 대전은 계속 할 수 있어요.</td></tr>'; });
   } else if (tab === 'play') {
@@ -239,6 +250,7 @@ function onMatchEnd(res, m) {
   $('resRows').innerHTML = res.rows.map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`).join('');
   $('resReward').innerHTML = `<span>+${res.coins} 코인</span><span class="xp">+${res.xp} XP</span>${l1 > l0 ? `<span class="up">레벨 업! Lv.${l1}</span>` : ''}${res.rating ? `<span class="rt2">레이팅 ${res.rating.old} → ${res.rating.new} (${res.rating.new - res.rating.old >= 0 ? '+' : ''}${res.rating.new - res.rating.old})</span>` : ''}`;
   if (res.rating) { save.rating = res.rating.new; persist(); }
+  lastResText = res.mode === 'duel' ? '블록샷 ' + (res.practice ? '연습' : '랭크') + ' 대전 ' + res.title + ' (' + res.sub + ')' + (res.rating ? ' · 레이팅 ' + res.rating.new : '') + ' — 같이 해요: ' + inviteLink() : '블록샷 ' + res.title + ' — ' + res.sub + ' ' + inviteLink();
   const onlineDuel = res.mode === 'duel' && !res.practice && m.duel;
   reportCtx = onlineDuel ? { room: m.duel.init.room, you: m.duel.init.you, team: m.duel.init.team, players: m.duel.init.players } : null;
   $('rReport').hidden = !reportCtx;
@@ -247,6 +259,16 @@ function onMatchEnd(res, m) {
 $('rAgain').addEventListener('click', () => { if (lastMode === 'duel') { toLobby(); lastPractice ? startPractice() : startRanked(); } else startMatch(lastMode); });
 $('rLobby').addEventListener('click', toLobby);
 
+// 공유
+async function shareText(text) {
+  ev('share', save.id);
+  try { if (navigator.share) { await navigator.share({ title: '블록샷', text }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
+  try { await navigator.clipboard.writeText(text); notice('문구를 복사했어요. 붙여넣어 공유하세요'); } catch (e) { prompt('아래 문구를 복사하세요', text); }
+}
+let lastResText = '';
+$('rShare').addEventListener('click', () => shareText(lastResText || '블록샷 — 설치·가입 없이 바로 하는 블록 슈팅'));
+// 동의
+function needConsent(then) { if (save.consent) return then(); $('consent').hidden = false; $('cYes').onclick = () => { save.consent = Date.now(); persist(); $('consent').hidden = true; then(); }; $('cNo').onclick = () => { $('consent').hidden = true; }; }
 // 신고
 let reportCtx = null;
 function openReport() {
@@ -265,8 +287,9 @@ $('rpSend').addEventListener('click', async () => {
 // 매칭
 function showQueue(title, text) { $('qTitle').textContent = title; $('qText').textContent = text; $('queue').hidden = false; $('qPractice').hidden = true; }
 function hideQueue() { $('queue').hidden = true; clearInterval(qTimer); }
-function startRanked() {
-  initAudio(); sfx('click'); lastPractice = false;
+function startRanked() { needConsent(doRanked); }
+function doRanked() {
+  initAudio(); sfx('click'); lastPractice = false; ev('queue', save.id);
   const t0 = Date.now(); showQueue('상대를 찾는 중', '같은 인원을 기다리고 있어요');
   clearInterval(qTimer);
   qTimer = setInterval(() => { const s = Math.floor((Date.now() - t0) / 1000); $('qText').textContent = '대기 ' + s + '초' + (s >= 15 ? ' · 지금은 접속한 사람이 적어요' : ''); if (s >= 15) $('qPractice').hidden = false; }, 500);
@@ -279,7 +302,7 @@ function startRanked() {
     onBanned: (b) => { clearInterval(qTimer); showQueue('이용이 정지된 계정이에요', (b.reason || '운영 정책 위반') + (b.until ? ' · ' + new Date(b.until).toLocaleString('ko-KR') + '까지' : ' · 영구')); },
     onFail: () => { clearInterval(qTimer); showQueue('서버에 연결하지 못했어요', '잠시 후 다시 시도하거나 연습 대전을 해보세요'); $('qPractice').hidden = false; } });
 }
-function startPractice() { initAudio(); lastPractice = true; hideQueue(); const { net, init } = makePractice(save.duel.size, hello()); startMatch('duel', { net, init, practice: true }); }
+function startPractice() { initAudio(); lastPractice = true; ev('practice', save.id); hideQueue(); const { net, init } = makePractice(save.duel.size, hello()); startMatch('duel', { net, init, practice: true }); }
 $('qCancel').addEventListener('click', () => { if (queueCtl) queueCtl.cancel(); queueCtl = null; hideQueue(); });
 $('qPractice').addEventListener('click', () => { if (queueCtl) queueCtl.cancel(); startPractice(); });
 
@@ -391,6 +414,8 @@ function frame(now) {
 window.__bs = { save, app, input, step: (n = 1, dt = 1 / 60) => { for (let i = 0; i < n; i++) match && match.update(dt, input); }, start: startMatch, render: () => match && renderer.render(match.scene, camera), get state() { return state; } };
 
 state = 'lobby';
+{ const q = new URLSearchParams(location.search).get('inv'); if (q && /^[a-zA-Z0-9]{4,12}$/.test(q)) { if (!localStorage.getItem('bs.inv') && !save.invSent) localStorage.setItem('bs.inv', q); history.replaceState(null, '', location.pathname); } }
+if (!sessionStorage.getItem('bs.v')) { sessionStorage.setItem('bs.v', '1'); ev('visit', save.id); }
 refreshMe();
 rebuildLobbyAvatar(); drawThumbs(); render();
 setTimeout(() => $('boot').classList.add('off'), 300);

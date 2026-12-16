@@ -3,12 +3,23 @@ import { mapDuel } from './world.js';
 
 export const API = localStorage.getItem('bs.api') || 'https://blockshot-online.hangul-editor-cloud.workers.dev';
 const wsBase = () => API.replace(/^http/, 'ws');
+// 기기 식별값: 정지 우회 방지용 해시 (원본 값은 저장·전송하지 않음)
+export const deviceFp = (() => {
+  try {
+    let gl = ''; try { const c = document.createElement('canvas').getContext('webgl'); const e = c && c.getExtension('WEBGL_debug_renderer_info'); gl = e ? c.getParameter(e.UNMASKED_RENDERER_WEBGL) : ''; } catch (x) { }
+    const s = [navigator.language, screen.width + 'x' + screen.height + 'x' + screen.colorDepth, new Date().getTimezoneOffset(), navigator.hardwareConcurrency, navigator.platform, gl].join('|');
+    let h1 = 0x811c9dc5, h2 = 5381; for (let i = 0; i < s.length; i++) { h1 = Math.imul(h1 ^ s.charCodeAt(i), 16777619); h2 = ((h2 << 5) + h2 + s.charCodeAt(i)) | 0; }
+    return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+  } catch (e) { return ''; }
+})();
+export function ev(e, h) { try { fetch(API + '/api/ev', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ e, h }), keepalive: true }).catch(() => { }); } catch (x) { } }
+export async function post(path, body) { const r = await fetch(API + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); return { ok: r.ok, status: r.status, json: await r.json().catch(() => ({})) }; }
 export async function api(path) { const r = await fetch(API + path); if (!r.ok) throw new Error('서버 오류'); return r.json(); }
 
 export function findMatch({ id, name, size, onQueued, onMatch, onFail, onBanned }) {
   let done = false;
   let ws;
-  try { ws = new WebSocket(`${wsBase()}/api/queue?id=${encodeURIComponent(id)}&name=${encodeURIComponent(name)}&size=${size}`); } catch (e) { setTimeout(() => onFail(e), 0); return { cancel() { } }; }
+  try { ws = new WebSocket(`${wsBase()}/api/queue?id=${encodeURIComponent(id)}&name=${encodeURIComponent(name)}&size=${size}&fp=${deviceFp}`); } catch (e) { setTimeout(() => onFail(e), 0); return { cancel() { } }; }
   ws.onmessage = (e) => { let m; try { m = JSON.parse(e.data); } catch (x) { return; } if (m.t === 'queued') onQueued && onQueued(m); else if (m.t === 'banned') { done = true; onBanned && onBanned(m); } else if (m.t === 'match') { done = true; onMatch(m.room, m.size); } };
   ws.onerror = () => { if (!done) { done = true; onFail(new Error('연결 실패')); } };
   ws.onclose = () => { if (!done) { done = true; onFail(new Error('연결 종료')); } };

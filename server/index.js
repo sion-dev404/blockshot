@@ -11,47 +11,72 @@ const sha = async (t) => [...new Uint8Array(await crypto.subtle.digest('SHA-256'
 const modStub = (env) => env.MOD.get(env.MOD.idFromName('mod'));
 const modCall = (env, path, body) => modStub(env).fetch('https://m' + path, body ? { method: 'POST', body: JSON.stringify(body) } : undefined).then((r) => r.json());
 function bannedSocket(info) { const [c, s] = Object.values(new WebSocketPair()); s.accept(); s.send(JSON.stringify({ t: 'banned', reason: info.reason, until: info.until })); s.close(1000, 'banned'); return new Response(null, { status: 101, webSocket: c }); }
-const isAdmin = (req, env) => !!env.ADMIN_KEY && req.headers.get('x-admin-key') === env.ADMIN_KEY;
-const cleanName = (s) => String(s || '플레이어').replace(/[<>&"'`]/g, '').trim().slice(0, 12) || '플레이어';
+const BAD = ['시발', '씨발', '씨팔', 'ㅅㅂ', '병신', 'ㅂㅅ', '좆', '존나', '지랄', '개새', '애미', '느금', '섹스', '야동', '강간', '자지', '보지', 'fuck', 'shit', 'bitch', 'nigg', 'porn', 'admin', '운영자', '관리자'];
+const cleanName = (s) => {
+  const n = String(s || '플레이어').replace(/[<>&"'`]/g, '').trim().slice(0, 12) || '플레이어';
+  const flat = n.toLowerCase().replace(/[\s._\-*0-9]/g, '');
+  return BAD.some((w) => flat.includes(w)) ? '플레이어' + (100 + Math.floor(Math.random() * 900)) : n;
+};
 
 export default {
   async fetch(req, env) {
-    const url = new URL(req.url);
+    const url = new URL(req.url), path = url.pathname;
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
-    if (url.pathname === '/api/ping') return json({ ok: true });
-    if (url.pathname === '/api/top') return env.LADDER.get(env.LADDER.idFromName('main')).fetch('https://l/top').then((r) => new Response(r.body, { headers: { 'content-type': 'application/json', ...CORS } }));
-    if (url.pathname === '/api/me') {
+    const ip = await sha((req.headers.get('CF-Connecting-IP') || '') + ':bs-ip-salt').then((h) => h.slice(0, 20));
+    const fp = cleanId(url.searchParams.get('fp'));
+    if (path === '/api/ping') return json({ ok: true });
+    if (path === '/api/top') return env.LADDER.get(env.LADDER.idFromName('main')).fetch('https://l/top').then((r) => new Response(r.body, { headers: { 'content-type': 'application/json', ...CORS } }));
+    if (path === '/api/me') {
       const id = cleanId(url.searchParams.get('id')); if (!id) return json({ error: 'id' }, 400);
-      const r = await env.LADDER.get(env.LADDER.idFromName('main')).fetch('https://l/me?id=' + id + '&name=' + encodeURIComponent(cleanName(url.searchParams.get('name'))));
-      return new Response(r.body, { headers: { 'content-type': 'application/json', ...CORS } });
+      if (!(await modCall(env, '/rate?k=me:' + ip + '&limit=40&win=60000')).ok) return json({ error: '요청이 너무 많아요' }, 429);
+      const name = cleanName(url.searchParams.get('name'));
+      const [me, code] = await Promise.all([
+        env.LADDER.get(env.LADDER.idFromName('main')).fetch('https://l/me?id=' + id + '&name=' + encodeURIComponent(name)).then((r) => r.json()),
+        modCall(env, '/code?secret=' + id),
+      ]);
+      return json({ ...me, ...code });
     }
-    if (url.pathname === '/api/report' && req.method === 'POST') {
+    if (path === '/api/ev' && req.method === 'POST') { const b = await req.json().catch(() => ({})); if (!(await modCall(env, '/rate?k=ev:' + ip + '&limit=60&win=60000')).ok) return json({ ok: false }, 429); return json(await modCall(env, '/ev', { e: String(b.e), h: cleanId(b.h) })); }
+    if (path === '/api/invite' && req.method === 'POST') { const b = await req.json().catch(() => ({})); const r = await modCall(env, '/invite', { id: cleanId(b.id), code: cleanId(b.code) }); return json(r, r.error ? (r.error === 'already' ? 409 : 400) : 200); }
+    if (path === '/api/claim' && req.method === 'POST') { const b = await req.json().catch(() => ({})); return json(await modCall(env, '/claim', { id: cleanId(b.id) })); }
+    if (path === '/api/report' && req.method === 'POST') {
       let b; try { b = await req.json(); } catch (e) { return json({ error: '잘못된 요청' }, 400); }
       const r = await modCall(env, '/report', { room: cleanId(b.room), reporter: cleanId(b.id), target: cleanId(b.target), reason: String(b.reason), note: String(b.note || '').replace(/[<>]/g, '') });
       return json(r, r.error ? 400 : 200);
     }
-    if (url.pathname === '/admin') return new Response(ADMIN_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'x-robots-tag': 'noindex' } });
-    if (url.pathname.startsWith('/api/admin/')) {
-      if (!isAdmin(req, env)) return json({ error: 'unauthorized' }, 401);
-      const body = req.method === 'POST' ? await req.json() : null;
-      const r = await modStub(env).fetch('https://m/a/' + url.pathname.split('/')[3], body ? { method: 'POST', body: JSON.stringify(body) } : undefined);
-      return new Response(r.body, { headers: { 'content-type': 'application/json', ...CORS } });
-    }
-    if (url.pathname === '/api/queue') {
-      const ip = await sha((req.headers.get('CF-Connecting-IP') || '') + ':bs-ip-salt').then((h) => h.slice(0, 20));
-      const bi = await modCall(env, '/check?secret=' + cleanId(url.searchParams.get('id')) + '&ip=' + ip);
+    if (path === '/admin') return new Response(ADMIN_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'x-robots-tag': 'noindex', 'cache-control': 'no-store' } });
+    if (path.startsWith('/api/admin/')) return adminApi(req, env, url, ip);
+    if (path === '/api/queue') {
+      if (!(await modCall(env, '/rate?k=q:' + ip + '&limit=20&win=60000')).ok) return bannedSocket({ reason: '접속 시도가 너무 많아요. 잠시 후 다시 해주세요' });
+      const bi = await modCall(env, '/check?secret=' + cleanId(url.searchParams.get('id')) + '&ip=' + ip + '&fp=' + fp);
       if (bi.banned) return bannedSocket(bi);
       return env.MM.get(env.MM.idFromName('mm')).fetch(req);
     }
-    if (url.pathname.startsWith('/api/room/')) {
-      const room = cleanId(url.pathname.split('/')[3]); if (!room) return new Response('bad', { status: 400 });
-      const ip = await sha((req.headers.get('CF-Connecting-IP') || '') + ':bs-ip-salt').then((h) => h.slice(0, 20));
+    if (path.startsWith('/api/room/')) {
+      const room = cleanId(path.split('/')[3]); if (!room) return new Response('bad', { status: 400 });
       const h = new Headers(req.headers); h.set('x-ip', ip); h.set('x-room', room);
       return env.ROOM.get(env.ROOM.idFromName(room)).fetch(new Request(req, { headers: h }));
     }
     return new Response('블록샷 온라인 서버', { headers: CORS });
   },
 };
+
+async function adminApi(req, env, url, ip) {
+  const sub = url.pathname.split('/')[3];
+  const body = req.method === 'POST' ? await req.json().catch(() => ({})) : null;
+  const call = (p, b, token) => modStub(env).fetch('https://m' + p, { method: b ? 'POST' : 'GET', body: b ? JSON.stringify(b) : undefined, headers: token ? { 'x-token': token } : {} }).then((r) => r.json().then((j) => json(j, r.status)));
+  if (sub === 'status') return call('/auth/status');
+  if (sub === 'setup') { // 최초 설정·복구: 부트스트랩 키가 있어야 함
+    if (!env.ADMIN_KEY || !body || body.key !== env.ADMIN_KEY) return json({ error: '설정 키가 올바르지 않아요' }, 401);
+    if (!(await modCall(env, '/rate?k=setup:' + ip + '&limit=5&win=600000')).ok) return json({ error: '잠시 후 다시 해주세요' }, 429);
+    if (body.wipe) return call('/auth/wipe', {});
+    return call('/auth/setup', { username: body.username, password: body.password, reset: !!body.reset });
+  }
+  if (sub === 'login') return call('/auth/login', { username: body && body.username, password: body && body.password, ip });
+  const token = req.headers.get('x-token') || '';
+  if (sub === 'logout' || sub === 'passwd') return call('/auth/' + sub, body || {}, token);
+  return call('/a/' + sub, body, token);
+}
 
 // ---------- 매칭 ----------
 export class Matchmaker {
@@ -115,7 +140,7 @@ export class Room {
         joining = true;
         (async () => {
         const secret = cleanId(m.id); if (!secret) { s.close(1008, 'id'); return; }
-        const bi = await modCall(this.env, '/check?secret=' + secret + '&ip=' + myIp).catch(() => ({ banned: false }));
+        const bi = await modCall(this.env, '/check?secret=' + secret + '&ip=' + myIp + '&fp=' + cleanId(m.fp)).catch(() => ({ banned: false }));
         if (bi.banned) { s.send(JSON.stringify({ t: 'banned', reason: bi.reason, until: bi.until })); s.close(1000, 'banned'); return; }
         const id = (await sha(secret + ':' + roomName + ':bs-pub')).slice(0, 10);
         if (this.socks.has(id)) { s.close(1008, 'dup'); return; }
