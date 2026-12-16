@@ -17,7 +17,8 @@
   <header class="top">
     <div class="logo"><span class="mark"><i></i><i></i><i></i><i></i></span><b>블록샷</b><small>BLOCKSHOT</small></div>
     <nav id="tabs">
-      <button data-tab="play" class="on">플레이</button>
+      <button data-tab="ranked" class="on">랭크 대전</button>
+      <button data-tab="play">플레이</button>
       <button data-tab="avatar">아바타</button>
       <button data-tab="armory">무기고</button>
       <button data-tab="settings">설정</button>
@@ -35,6 +36,7 @@
 <div id="hud" hidden>
   <div id="topscore"></div>
   <div id="feed"></div>
+  <div id="tags"></div>
   <div id="cross"><i class="l"></i><i class="r"></i><i class="u"></i><i class="d"></i></div>
   <div id="crossdot"></div>
   <div id="hitm"></div>
@@ -68,6 +70,14 @@
   <div id="lockhint">화면을 클릭하면 마우스가 고정됩니다</div>
 </div>
 
+<div id="queue" class="overlay" hidden>
+  <div class="card">
+    <h2 id="qTitle">상대를 찾는 중</h2>
+    <p id="qText" class="hint" style="margin:0 0 6px;font-size:14px"></p>
+    <div class="qbar"><i></i></div>
+    <div class="row"><button class="btn" id="qCancel">취소</button><button class="btn primary" id="qPractice" hidden>연습 대전 하기</button></div>
+  </div>
+</div>
 <!-- 일시정지 -->
 <div id="pause" class="overlay" hidden>
   <div class="card">

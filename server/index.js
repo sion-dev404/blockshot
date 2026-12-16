@@ -1,0 +1,137 @@
+import { RoomCore } from '../src/shared/room.js';
+
+const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' };
+const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', ...CORS } });
+const cleanId = (s) => String(s || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
+const cleanName = (s) => String(s || '플레이어').replace(/[<>&"'`]/g, '').trim().slice(0, 12) || '플레이어';
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
+    if (url.pathname === '/api/ping') return json({ ok: true });
+    if (url.pathname === '/api/top') return env.LADDER.get(env.LADDER.idFromName('main')).fetch('https://l/top').then((r) => new Response(r.body, { headers: { 'content-type': 'application/json', ...CORS } }));
+    if (url.pathname === '/api/me') {
+      const id = cleanId(url.searchParams.get('id')); if (!id) return json({ error: 'id' }, 400);
+      const r = await env.LADDER.get(env.LADDER.idFromName('main')).fetch('https://l/me?id=' + id + '&name=' + encodeURIComponent(cleanName(url.searchParams.get('name'))));
+      return new Response(r.body, { headers: { 'content-type': 'application/json', ...CORS } });
+    }
+    if (url.pathname === '/api/queue') return env.MM.get(env.MM.idFromName('mm')).fetch(req);
+    if (url.pathname.startsWith('/api/room/')) {
+      const room = cleanId(url.pathname.split('/')[3]); if (!room) return new Response('bad', { status: 400 });
+      return env.ROOM.get(env.ROOM.idFromName(room)).fetch(req);
+    }
+    return new Response('블록샷 온라인 서버', { headers: CORS });
+  },
+};
+
+// ---------- 매칭 ----------
+export class Matchmaker {
+  constructor(state, env) { this.q = { 1: [], 2: [] }; }
+  async fetch(req) {
+    if (req.headers.get('Upgrade') !== 'websocket') return new Response('ws only', { status: 426 });
+    const url = new URL(req.url);
+    const size = url.searchParams.get('size') === '2' ? 2 : 1;
+    const entry = { id: cleanId(url.searchParams.get('id')), name: cleanName(url.searchParams.get('name')), size };
+    const [c, s] = Object.values(new WebSocketPair()); s.accept(); entry.ws = s;
+    // 같은 사람이 중복으로 대기열에 있으면 이전 것을 제거
+    this.q[size] = this.q[size].filter((e) => { if (e.id === entry.id) { try { e.ws.close(1000, 'dup'); } catch (x) { } return false; } return true; });
+    this.q[size].push(entry);
+    const drop = () => { this.q[size] = this.q[size].filter((e) => e !== entry); };
+    s.addEventListener('close', drop); s.addEventListener('error', drop);
+    s.addEventListener('message', (ev) => { if (String(ev.data).includes('cancel')) { drop(); try { s.close(1000, 'cancel'); } catch (x) { } } });
+    s.send(JSON.stringify({ t: 'queued', waiting: this.q[size].length }));
+    this.tryMatch(size);
+    return new Response(null, { status: 101, webSocket: c });
+  }
+  tryMatch(size) {
+    const need = size * 2;
+    this.q[size] = this.q[size].filter((e) => e.ws.readyState === 1);
+    while (this.q[size].length >= need) {
+      const group = this.q[size].splice(0, need);
+      const room = crypto.randomUUID().replace(/-/g, '').slice(0, 10);
+      for (const e of group) { try { e.ws.send(JSON.stringify({ t: 'match', room, size })); e.ws.close(1000, 'matched'); } catch (x) { } }
+    }
+  }
+}
+
+// ---------- 방 ----------
+export class Room {
+  constructor(state, env) {
+    this.env = env; this.core = null; this.socks = new Map(); this.timer = null;
+  }
+  async fetch(req) {
+    if (req.headers.get('Upgrade') !== 'websocket') return new Response('ws only', { status: 426 });
+    const url = new URL(req.url);
+    const size = url.searchParams.get('size') === '2' ? 2 : 1;
+    if (!this.core) {
+      this.core = new RoomCore({
+        size,
+        send: (id, m) => { const w = this.socks.get(id); if (w && w.readyState === 1) w.send(JSON.stringify(m)); },
+        onEnd: (res) => this.report(res),
+      });
+      let last = Date.now();
+      this.timer = setInterval(() => { const n = Date.now(); this.core.tick((n - last) / 1000); last = n; if (this.core.over && !this.socks.size) clearInterval(this.timer); }, 100);
+    }
+    const [c, s] = Object.values(new WebSocketPair()); s.accept();
+    let pid = null;
+    s.addEventListener('message', (ev) => {
+      if (typeof ev.data !== 'string' || ev.data.length > 2000) return;
+      let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (m.t === 'hello' && !pid) {
+        const id = cleanId(m.id); if (!id || this.socks.has(id)) { s.close(1008, 'id'); return; }
+        pid = id; this.socks.set(id, s);
+        const look = { skin: m.look?.skin | 0, shirt: m.look?.shirt | 0, pants: m.look?.pants | 0, hat: String(m.look?.hat || 'none').slice(0, 10) };
+        if (!this.core.addPlayer(id, cleanName(m.name), look, m.lo)) { s.send(JSON.stringify({ t: 'abort' })); s.close(1000, 'full'); }
+      } else if (pid) this.core.handle(pid, m);
+    });
+    const leave = () => { if (pid) { this.socks.delete(pid); this.core.removePlayer(pid); } if (!this.socks.size) clearInterval(this.timer); };
+    s.addEventListener('close', leave); s.addEventListener('error', leave);
+    return new Response(null, { status: 101, webSocket: c });
+  }
+  async report(res) {
+    const humans = res.players;
+    const win = humans.filter((p) => p.team === res.winner && !p.left).map((p) => ({ id: p.id, name: p.name }));
+    const lose = humans.filter((p) => p.team !== res.winner || p.left).map((p) => ({ id: p.id, name: p.name }));
+    try {
+      const r = await this.env.LADDER.get(this.env.LADDER.idFromName('main')).fetch('https://l/report', { method: 'POST', body: JSON.stringify({ win, lose }) });
+      return await r.json();
+    } catch (e) { return {}; }
+  }
+}
+
+// ---------- 랭킹 ----------
+export class Ladder {
+  constructor(state) {
+    this.sql = state.storage.sql;
+    this.sql.exec('CREATE TABLE IF NOT EXISTS players (id TEXT PRIMARY KEY, name TEXT, rating INTEGER, wins INTEGER, losses INTEGER)');
+  }
+  row(id) { return this.sql.exec('SELECT * FROM players WHERE id=?', id).toArray()[0]; }
+  upsert(id, name) {
+    const r = this.row(id);
+    if (!r) this.sql.exec('INSERT INTO players VALUES (?,?,1000,0,0)', id, name); else if (name && r.name !== name) this.sql.exec('UPDATE players SET name=? WHERE id=?', name, id);
+    return this.row(id);
+  }
+  async fetch(req) {
+    const url = new URL(req.url);
+    if (url.pathname === '/top') return Response.json(this.sql.exec('SELECT name,rating,wins,losses FROM players ORDER BY rating DESC LIMIT 20').toArray());
+    if (url.pathname === '/me') {
+      const r = this.upsert(url.searchParams.get('id'), url.searchParams.get('name'));
+      const rank = this.sql.exec('SELECT COUNT(*) c FROM players WHERE rating>?', r.rating).one().c + 1;
+      return Response.json({ rating: r.rating, wins: r.wins, losses: r.losses, rank });
+    }
+    if (url.pathname === '/report') {
+      const { win, lose } = await req.json();
+      const W = win.map((p) => this.upsert(p.id, p.name)), L = lose.map((p) => this.upsert(p.id, p.name));
+      if (!W.length || !L.length) return Response.json({});
+      const avg = (a) => a.reduce((s, p) => s + p.rating, 0) / a.length;
+      const aw = avg(W), al = avg(L), K = 32;
+      const ew = 1 / (1 + Math.pow(10, (al - aw) / 400));
+      const out = {};
+      for (const p of W) { const nr = Math.round(p.rating + K * (1 - ew)); this.sql.exec('UPDATE players SET rating=?, wins=wins+1 WHERE id=?', nr, p.id); out[p.id] = { old: p.rating, new: nr }; }
+      for (const p of L) { const nr = Math.max(0, Math.round(p.rating - K * (1 - ew))); this.sql.exec('UPDATE players SET rating=?, losses=losses+1 WHERE id=?', nr, p.id); out[p.id] = { old: p.rating, new: nr }; }
+      return Response.json(out);
+    }
+    return new Response('?', { status: 404 });
+  }
+}

@@ -4,6 +4,7 @@ import { World, mapArena, mapZombie, mapObby, mapFlat, PALETTE } from './world.j
 import { makeAvatar, lam } from './avatar.js';
 import { WEAPONS, HATS, SKINS, COLORS } from './weapons.js';
 import { initAudio, setVolume, sfx } from './audio.js';
+import { api, findMatch, joinRoom, makePractice } from './net.js';
 
 const $ = (id) => document.getElementById(id);
 const hex = (n) => '#' + n.toString(16).padStart(6, '0');
@@ -16,6 +17,8 @@ function defaults() {
     avatar: { skin: SKINS[0], shirt: COLORS[0], pants: 0x1f2937, hat: 'none' },
     settings: { sens: 1, fov: 80, vol: 0.6, diff: 'normal', tps: false },
     obbyBest: 0, zBest: 0,
+    id: 'u' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36), name: '플레이어' + (100 + Math.floor(Math.random() * 900)),
+    duel: { size: 1, lo: ['rifle', 'revolver', 'axe'] }, rating: 1000,
   };
 }
 function loadSave() {
@@ -24,6 +27,7 @@ function loadSave() {
 }
 const save = loadSave();
 const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch (e) { } };
+persist();
 const level = (xp) => Math.floor(Math.sqrt(xp / 60)) + 1;
 const lvStart = (l) => (l - 1) * (l - 1) * 60;
 
@@ -82,7 +86,12 @@ function drawThumbs() {
 }
 
 // ---------- 로비 UI ----------
-let tab = 'play';
+let tab = 'ranked', me = null, queueCtl = null, lastPractice = false, qTimer = null;
+
+const TIERS = [[1100, '브론즈', '#b45309'], [1250, '실버', '#64748b'], [1400, '골드', '#ca8a04'], [1550, '플래티넘', '#0891b2'], [99999, '다이아', '#7c3aed']];
+const tierOf = (r) => TIERS.find((t) => r < t[0]);
+function hello() { return { id: save.id, name: save.name, look: { skin: save.avatar.skin, shirt: save.avatar.shirt, pants: save.avatar.pants, hat: save.avatar.hat }, lo: save.duel.lo }; }
+async function refreshMe() { try { me = await api('/api/me?id=' + save.id + '&name=' + encodeURIComponent(save.name)); save.rating = me.rating; persist(); } catch (e) { me = null; } if (tab === 'ranked' && state === 'lobby') render(); }
 const MODES = [
   { id: 'tdm', name: '팀 데스매치', tag: '5 대 5 · 봇 대전', desc: '아군 4명과 함께 30킬을 먼저 채우세요. 크로스 아레나에서 벌어지는 정통 팀전입니다.', map: 'arena' },
   { id: 'gungame', name: '총기 진급전', tag: '8인 개인전', desc: '한 명을 처치할 때마다 다음 무기로 진급해요. 마지막은 검 한 방!', map: 'arena' },
@@ -119,7 +128,20 @@ function render() {
   renderTop();
   const p = $('panel'); p.innerHTML = '';
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
-  if (tab === 'play') {
+  if (tab === 'ranked') {
+    const r = me ? me.rating : save.rating, t = tierOf(r);
+    const opts = (slot, cur) => Object.values(WEAPONS).filter((w) => w.slot === slot).map((w) => `<option value="${w.id}" ${w.id === cur ? 'selected' : ''}>${w.name}</option>`).join('');
+    p.innerHTML = `<div class="ph"><h2>랭크 대전</h2><span>3라운드 먼저 이기면 승리 · 레이팅이 오르내려요</span></div>
+    <div class="rk"><div class="rcard"><small>내 레이팅</small><div class="big">${r}<span class="tier" style="background:${t[2]}">${t[1]}</span></div><div class="sub">${me ? `${me.wins}승 ${me.losses}패 · 전체 ${me.rank}위` : '서버에 연결하는 중…'}</div></div>
+    <div class="rcard"><small>무기 선택 (대전에서는 모든 무기가 열려 있어요)</small><div class="lsel" style="margin-top:8px"><span>주무기</span><select data-s="0">${opts('primary', save.duel.lo[0])}</select><span>보조</span><select data-s="1">${opts('secondary', save.duel.lo[1])}</select><span>근접</span><select data-s="2">${opts('melee', save.duel.lo[2])}</select></div></div></div>
+    <div class="ph" style="margin-bottom:10px"><div class="seg" id="sizeSeg"><button data-z="1" class="${save.duel.size === 1 ? 'on' : ''}">1 대 1</button><button data-z="2" class="${save.duel.size === 2 ? 'on' : ''}">2 대 2</button></div>
+    <div style="display:flex;gap:10px"><button class="btn" id="bPractice">연습 대전 (봇)</button><button class="btn primary" id="bQueue">랭크 매칭 시작</button></div></div>
+    <div class="sec"><h4>상위 랭킹</h4><table class="lb" id="lb"><tr><td style="color:var(--muted)">불러오는 중…</td></tr></table></div>`;
+    p.querySelectorAll('select[data-s]').forEach((s) => s.addEventListener('change', () => { save.duel.lo[+s.dataset.s] = s.value; persist(); }));
+    p.querySelectorAll('#sizeSeg button').forEach((b) => b.addEventListener('click', () => { save.duel.size = +b.dataset.z; persist(); sfx('click'); render(); }));
+    $('bQueue').addEventListener('click', startRanked); $('bPractice').addEventListener('click', startPractice);
+    api('/api/top').then((rows) => { const el = $('lb'); if (!el) return; el.innerHTML = '<tr><th>순위</th><th>이름</th><th>레이팅</th><th>전적</th></tr>' + (rows.length ? rows.map((x, i) => `<tr class="${x.name === save.name ? 'mine' : ''}"><td>${i + 1}</td><td>${x.name}</td><td>${x.rating}</td><td>${x.wins}승 ${x.losses}패</td></tr>`).join('') : '<tr><td colspan=4 style="color:var(--muted)">아직 랭킹이 비어 있어요. 첫 번째 주인공이 되어보세요!</td></tr>'); }).catch(() => { const el = $('lb'); if (el) el.innerHTML = '<tr><td style="color:var(--muted)">서버에 연결할 수 없어요. 연습 대전은 계속 할 수 있어요.</td></tr>'; });
+  } else if (tab === 'play') {
     p.innerHTML = `<div class="ph"><h2>게임 선택</h2><div class="seg" id="diffSeg">${[['easy', '쉬움'], ['normal', '보통'], ['hard', '어려움']].map(([k, n]) => `<button data-d="${k}" class="${save.settings.diff === k ? 'on' : ''}">봇 ${n}</button>`).join('')}</div></div>
     <div class="grid">${MODES.map((m) => `<div class="gcard" data-m="${m.id}"><canvas data-th="${m.map}"></canvas><div class="gb"><span class="tag">${m.tag}</span><h3>${m.name}</h3><p>${m.desc}</p><div class="rec">${record(m)}</div></div></div>`).join('')}</div>
     <div class="help"><b>W A S D</b> 이동 <b>Shift</b> 달리기 <b>Space</b> 점프 <b>좌클릭</b> 사격 <b>우클릭</b> 조준 <b>R</b> 재장전 <b>1 2 3</b>/<b>휠</b> 무기 교체 <b>V</b> 3인칭 <b>Tab</b> 점수판 <b>Esc</b> 메뉴</div>`;
@@ -159,11 +181,13 @@ function render() {
     <div class="field"><label>마우스 감도</label><input type="range" id="sSens" min="0.3" max="2.5" step="0.05" value="${s.sens}"><output>${s.sens}</output></div>
     <div class="field"><label>시야각(FOV)</label><input type="range" id="sFov" min="65" max="105" step="1" value="${s.fov}"><output>${s.fov}</output></div>
     <div class="field"><label>효과음 볼륨</label><input type="range" id="sVol" min="0" max="1" step="0.05" value="${s.vol}"><output>${Math.round(s.vol * 100)}%</output></div>
+    <div class="field"><label>닉네임</label><input type="text" id="sName" maxlength="12" value="${save.name}"></div>
     <div class="field"><label>기본 시점</label><div class="seg"><button data-t="0" class="${!s.tps ? 'on' : ''}">1인칭</button><button data-t="1" class="${s.tps ? 'on' : ''}">3인칭</button></div></div>
     <div class="field"><label>저장 데이터</label><button class="btn sm" id="sReset">진행 상황 초기화</button></div>
     <div class="help">진행 상황은 이 브라우저에 저장돼요. 직접 만든 월드는 만들기 스튜디오의 <b>월드 코드</b>로 백업하거나 친구에게 보낼 수 있어요.</div>`;
     const bind = (id, k, fmt = (v) => v) => { const e = $(id); e.addEventListener('input', () => { s[k] = +e.value; e.nextElementSibling.textContent = fmt(+e.value); if (k === 'vol') setVolume(s.vol); persist(); }); };
     bind('sSens', 'sens'); bind('sFov', 'fov'); bind('sVol', 'vol', (v) => Math.round(v * 100) + '%');
+    $('sName').addEventListener('change', (e) => { save.name = e.target.value.replace(/[<>&]/g, '').trim().slice(0, 12) || save.name; e.target.value = save.name; persist(); me = null; refreshMe(); });
     p.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => { s.tps = b.dataset.t === '1'; persist(); render(); }));
     $('sReset').addEventListener('click', () => { if (confirm('코인·무기·아바타 등 모든 진행 상황이 지워집니다. 계속할까요?')) { localStorage.removeItem(KEY); location.reload(); } });
   }
@@ -177,11 +201,11 @@ canvas.addEventListener('pointerup', () => { lobbyDrag = false; });
 
 // ---------- 매치 흐름 ----------
 let state = 'boot', match = null, lastMode = null, wasLocked = false;
-function startMatch(modeId) {
+function startMatch(modeId, opts) {
   initAudio(); setVolume(save.settings.vol); sfx('click');
   lastMode = modeId;
   if (match) { match.dispose(); match = null; }
-  match = new Match(app, modeId);
+  match = new Match(app, modeId, opts);
   window.__bs.match = match;
   state = 'play'; wasLocked = false;
   $('lobby').hidden = true; $('hud').hidden = false; $('pause').hidden = true; $('result').hidden = true;
@@ -213,11 +237,32 @@ function onMatchEnd(res, m) {
   $('resTitle').textContent = res.title; $('resTitle').style.color = res.win ? '#2563eb' : '#1f2937';
   $('resSub').textContent = res.sub;
   $('resRows').innerHTML = res.rows.map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`).join('');
-  $('resReward').innerHTML = `<span>+${res.coins} 코인</span><span class="xp">+${res.xp} XP</span>${l1 > l0 ? `<span class="up">레벨 업! Lv.${l1}</span>` : ''}`;
+  $('resReward').innerHTML = `<span>+${res.coins} 코인</span><span class="xp">+${res.xp} XP</span>${l1 > l0 ? `<span class="up">레벨 업! Lv.${l1}</span>` : ''}${res.rating ? `<span class="rt2">레이팅 ${res.rating.old} → ${res.rating.new} (${res.rating.new - res.rating.old >= 0 ? '+' : ''}${res.rating.new - res.rating.old})</span>` : ''}`;
+  if (res.rating) { save.rating = res.rating.new; persist(); }
   $('result').hidden = false; $('hud').hidden = true;
 }
-$('rAgain').addEventListener('click', () => startMatch(lastMode));
+$('rAgain').addEventListener('click', () => { if (lastMode === 'duel') { toLobby(); lastPractice ? startPractice() : startRanked(); } else startMatch(lastMode); });
 $('rLobby').addEventListener('click', toLobby);
+
+// 매칭
+function showQueue(title, text) { $('qTitle').textContent = title; $('qText').textContent = text; $('queue').hidden = false; $('qPractice').hidden = true; }
+function hideQueue() { $('queue').hidden = true; clearInterval(qTimer); }
+function startRanked() {
+  initAudio(); sfx('click'); lastPractice = false;
+  const t0 = Date.now(); showQueue('상대를 찾는 중', '같은 인원을 기다리고 있어요');
+  clearInterval(qTimer);
+  qTimer = setInterval(() => { const s = Math.floor((Date.now() - t0) / 1000); $('qText').textContent = '대기 ' + s + '초' + (s >= 15 ? ' · 지금은 접속한 사람이 적어요' : ''); if (s >= 15) $('qPractice').hidden = false; }, 500);
+  queueCtl = findMatch({ id: save.id, name: save.name, size: save.duel.size,
+    onMatch: async (room, size) => {
+      $('qTitle').textContent = '매칭 완료'; $('qText').textContent = '방에 입장하는 중…'; clearInterval(qTimer);
+      try { const { net, init } = await joinRoom(room, size, hello()); hideQueue(); startMatch('duel', { net, init }); }
+      catch (e) { showQueue('입장 실패', e.message); $('qPractice').hidden = false; }
+    },
+    onFail: () => { clearInterval(qTimer); showQueue('서버에 연결하지 못했어요', '잠시 후 다시 시도하거나 연습 대전을 해보세요'); $('qPractice').hidden = false; } });
+}
+function startPractice() { initAudio(); lastPractice = true; hideQueue(); const { net, init } = makePractice(save.duel.size, hello()); startMatch('duel', { net, init, practice: true }); }
+$('qCancel').addEventListener('click', () => { if (queueCtl) queueCtl.cancel(); queueCtl = null; hideQueue(); });
+$('qPractice').addEventListener('click', () => { if (queueCtl) queueCtl.cancel(); startPractice(); });
 
 // 일시정지
 function pauseGame() { if (state !== 'play' || !match || match.over) return; match.paused = true; $('pause').hidden = false; $('buildMenu').hidden = match.mode !== 'build'; input.mouse.left = input.mouse.right = false; }
@@ -327,6 +372,7 @@ function frame(now) {
 window.__bs = { save, app, input, step: (n = 1, dt = 1 / 60) => { for (let i = 0; i < n; i++) match && match.update(dt, input); }, start: startMatch, render: () => match && renderer.render(match.scene, camera), get state() { return state; } };
 
 state = 'lobby';
+refreshMe();
 rebuildLobbyAvatar(); drawThumbs(); render();
 setTimeout(() => $('boot').classList.add('off'), 300);
 requestAnimationFrame(frame);

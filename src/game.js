@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { World, mapArena, mapZombie, mapObby, mapFlat, PALETTE, BUILD_COLORS, SX, SY, SZ } from './world.js';
+import { World, mapDuel, mapArena, mapZombie, mapObby, mapFlat, PALETTE, BUILD_COLORS, SX, SY, SZ } from './world.js';
 import { Actor, moveActor, collides, rayActor, EYE } from './actor.js';
 import { makeAvatar, weaponModel, lam } from './avatar.js';
 import { WEAPONS, GG_ORDER } from './weapons.js';
@@ -20,8 +20,8 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const fmtTime = (s) => { s = Math.max(0, Math.ceil(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 
 export class Match {
-  constructor(app, mode) {
-    this.app = app; this.mode = mode;
+  constructor(app, mode, opts = {}) {
+    this.app = app; this.mode = mode; this.opts = opts;
     this.settings = app.save.settings; this.diff = DIFFS[this.settings.diff] || DIFFS.normal;
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x9fd3ff);
@@ -190,6 +190,18 @@ export class Match {
       this.selBox.visible = false; this.scene.add(this.selBox);
       this.player.fly = true;
     }
+    else if (mode === 'duel') {
+      const { net, init } = this.opts; this.net = net;
+      this.duel = { init, score: [0, 0], round: 0, live: false, time: 90, wins: init.wins };
+      this.world = mapDuel(); this.byId = new Map(); this.frozen = 999; this.stSend = 0;
+      for (const pi of init.players) {
+        const mine = pi.id === init.you, ally = pi.team === init.team, col = ally ? TEAM_COL[0] : TEAM_COL[1];
+        const look = { skin: pi.look.skin || 0xf1c9a5, shirt: col, pants: pi.look.pants || 0x374151, hat: pi.look.hat || 'none', accent: 0xffffff };
+        const a = this.makeActor({ id: pi.id, name: mine ? '나' : pi.name, realName: pi.name, lo: pi.lo, team: pi.team, isPlayer: mine, isBot: !!pi.bot && !mine, remote: !pi.bot && !mine, ai: pi.bot ? newAI('soldier') : null, dmgMul: pi.bot ? this.diff.dmg : 1, color: col }, look);
+        this.giveLoadout(a, pi.lo); this.byId.set(pi.id, a); if (mine) this.player = a;
+      }
+      this.net.onmessage = (m) => this.netMsg(m);
+    }
     this.player.av.root.visible = false;
   }
   finishSetup() {
@@ -206,9 +218,9 @@ export class Match {
     this.bannerShow(this.modeTitle(), this.modeHint(), 2800);
     this.updateHudStatic();
   }
-  modeTitle() { return { tdm: this.customPlay ? '내 월드 팀전' : '팀 데스매치', gungame: '총기 진급전', zombie: '좀비 서바이벌', obby: '스카이 장애물 코스', build: '만들기 모드' }[this.mode]; }
+  modeTitle() { return { duel: '랭크 대전', tdm: this.customPlay ? '내 월드 팀전' : '팀 데스매치', gungame: '총기 진급전', zombie: '좀비 서바이벌', obby: '스카이 장애물 코스', build: '만들기 모드' }[this.mode]; }
   modeHint() {
-    return { tdm: `먼저 ${this.scoreLimit}킬을 올리는 팀이 승리`, gungame: '킬할 때마다 다음 무기로 진급 · 마지막은 검', zombie: '밀려오는 좀비를 막아내세요', obby: '용암에 빠지면 체크포인트에서 다시 시작', build: '좌클릭 부수기 · 우클릭 놓기 · 휠 색상' }[this.mode];
+    return { duel: `${this.duel ? this.duel.wins : 3}라운드를 먼저 이기면 승리`, tdm: `먼저 ${this.scoreLimit}킬을 올리는 팀이 승리`, gungame: '킬할 때마다 다음 무기로 진급 · 마지막은 검', zombie: '밀려오는 좀비를 막아내세요', obby: '용암에 빠지면 체크포인트에서 다시 시작', build: '좌클릭 부수기 · 우클릭 놓기 · 휠 색상' }[this.mode];
   }
 
   // ---------------- 유틸 ----------------
@@ -251,7 +263,7 @@ export class Match {
         if (!this.world.los(ox, oy, oz, e.pos.x, e.pos.y + 1, e.pos.z)) continue;
         if (!best || d < best.d) best = { e, d };
       }
-      if (best) { this.fx.burst(new THREE.Vector3(best.e.pos.x, best.e.pos.y + 1.1, best.e.pos.z), best.e.zombie ? 0x4ade80 : 0xdc2626, 6, 4); this.damage(best.e, w.dmg * a.dmgMul, a, false, w); }
+      if (best) { this.fx.burst(new THREE.Vector3(best.e.pos.x, best.e.pos.y + 1.1, best.e.pos.z), best.e.zombie ? 0x4ade80 : 0xdc2626, 6, 4); if (this.mode === 'duel') this.netHit(a, best.e, w, { n: 1, h: 0, d: best.d }); else this.damage(best.e, w.dmg * a.dmgMul, a, false, w); }
       return true;
     }
     if (a.ammo[a.cur] <= 0) { if (isP) { this.reload(a); } return false; }
@@ -263,7 +275,7 @@ export class Match {
     const sy = Math.sin(a.yaw), cy = Math.cos(a.yaw), sp = Math.sin(a.pitch), cp = Math.cos(a.pitch);
     const r = [cy, 0, -sy], u = [sy * sp, cp, cy * sp];
     const mz = new THREE.Vector3(ox + f[0] * 0.7 + r[0] * 0.28 - u[0] * 0.18, oy + f[1] * 0.7 - u[1] * 0.18, oz + f[2] * 0.7 + r[2] * 0.28 - u[2] * 0.18);
-    let anyHit = false, anyHead = false;
+    let anyHit = false, anyHead = false; const hits = new Map();
     for (let p = 0; p < w.pellets; p++) {
       const ang = Math.random() * 6.283, rad = Math.sqrt(Math.random()) * spr;
       let dx = f[0] + r[0] * Math.cos(ang) * rad + u[0] * Math.sin(ang) * rad;
@@ -278,17 +290,20 @@ export class Match {
         if (h && h.t < tEnd && h.t <= w.range) { tEnd = h.t; tgt = { e, head: h.head }; }
       }
       const end = new THREE.Vector3(ox + dx * tEnd, oy + dy * tEnd, oz + dz * tEnd);
+      if (this.mode === 'duel' && p === 0) this.net.send({ t: 'shot', w: w.id, ox: +mz.x.toFixed(2), oy: +mz.y.toFixed(2), oz: +mz.z.toFixed(2), ex: +end.x.toFixed(2), ey: +end.y.toFixed(2), ez: +end.z.toFixed(2) }, a.id);
       if (p < 3 || w.pellets === 1) this.fx.tracer(mz, end, isP ? 0xfff2b0 : 0xffd9a0);
       if (tgt) {
         const fall = 1 - 0.4 * clamp(tEnd / w.range, 0, 1);
         const dmg = w.dmg * fall * (tgt.head ? (w.id === 'sniper' ? 3 : 1.9) : 1) * a.dmgMul;
         this.fx.burst(end, tgt.e.zombie ? 0x4ade80 : 0xdc2626, tgt.head ? 7 : 4, 3.5);
         anyHit = true; anyHead = anyHead || tgt.head;
-        this.damage(tgt.e, dmg, a, tgt.head, w);
+        if (this.mode === 'duel') { const k = hits.get(tgt.e) || { n: 0, h: 0, d: 0 }; k.n++; if (tgt.head) k.h++; k.d = Math.max(k.d, tEnd); hits.set(tgt.e, k); }
+        else this.damage(tgt.e, dmg, a, tgt.head, w);
       } else if (wh) {
         this.fx.burst(end, PALETTE[wh.id] || 0x999999, 3, 2.6, 1.5, 0.07, 0.45);
       }
     }
+    for (const [e, k] of hits) this.netHit(a, e, w, k);
     if (isP && anyHit) { this.stats.hits++; if (anyHead) this.stats.heads++; }
     a.av.doFlash(); a.av.swing = 0.12;
     this.soundAt(w.id, a.pos, isP ? 1 : 0.85);
@@ -297,6 +312,47 @@ export class Match {
       const kk = w.kick * (a.ads ? 0.6 : 1); a.pitch += kk * (0.7 + Math.random() * 0.6); a.yaw += (Math.random() - 0.5) * kk * 0.7; this.recoilAcc += kk; this.shake = Math.max(this.shake, w.kick * 6);
     }
     return true;
+  }
+  netHit(a, e, w, k) {
+    this.net.send({ t: 'hit', v: e.id, w: w.id, n: k.n, h: k.h, d: +k.d.toFixed(2), m: a.dmgMul < 1 ? a.dmgMul : 1 }, a.id);
+    if (a.isPlayer) { const hm = $('hitm'); hm.className = k.h ? 'head on' : 'on'; clearTimeout(this._hm); this._hm = setTimeout(() => (hm.className = ''), 130); sfx(k.h ? 'head' : 'hit'); }
+  }
+  netHp(m) {
+    const v = this.byId.get(m.id), att = this.byId.get(m.by); if (!v || !v.alive) return;
+    v.hp = m.hp;
+    if (v.isPlayer) { this.hurtT = 0.45; this.shake = Math.max(this.shake, 0.4); sfx('hurt'); }
+    if (m.hp <= 0) { v.hp = 0; this.kill(v, att, m.head, WEAPONS[m.w]); }
+  }
+  netMsg(m) {
+    const D = this.duel;
+    switch (m.t) {
+      case 'st': { const a = this.byId.get(m.id); if (!a || a.isPlayer || !a.alive) return; a.tgt = m; if (m.w && a.weapon && a.weapon.id !== m.w) { const i = a.inv.findIndex((x) => x.id === m.w); if (i >= 0) { a.cur = i; this.syncWeaponVisual(a); } } break; }
+      case 'shot': { const a = this.byId.get(m.id); if (!a || a.isPlayer) return; a.av.doFlash(); a.av.swing = 0.12; this.fx.tracer(new THREE.Vector3(m.ox, m.oy, m.oz), new THREE.Vector3(m.ex, m.ey, m.ez), 0xffd9a0); this.soundAt(m.w, a.pos, 0.9); break; }
+      case 'hp': this.netHp(m); break;
+      case 'round': {
+        D.round = m.n; D.score = m.score; D.live = false; this.frozen = 999; D.time = 90;
+        for (const a of this.actors) {
+          const sp = m.spawns[a.id]; if (!sp) continue;
+          a.alive = true; a.hp = a.maxHp; a.deadT = 0; a.av.root.rotation.x = 0; a.tgt = null;
+          this.spawnAt(a, sp[0], sp[1]); a.yaw = sp[2]; a.pitch = 0; this.giveLoadout(a, a.lo); a.invuln = 0;
+          if (a.ai) { a.ai.target = null; a.ai.last = null; }
+          if (a.isPlayer) { $('deathmsg').classList.remove('on'); this.kick = 0; this.deathInfo = null; }
+        }
+        this.bannerShow('라운드 ' + m.n, D.wins + '라운드를 먼저 이기면 승리', m.cd * 1000 - 300); break;
+      }
+      case 'live': D.live = true; D.time = m.time; this.frozen = 0; this.bannerShow('시작!', '', 900); break;
+      case 'rend': { D.live = false; D.score = m.score; const t = D.init.team; this.frozen = 999; this.bannerShow(m.w < 0 ? '무승부' : m.w === t ? '라운드 승리' : '라운드 패배', m.score[t] + ' : ' + m.score[1 - t], 3000); sfx(m.w === t ? 'win' : 'lose'); break; }
+      case 'left': { const a = this.byId.get(m.id); if (a) { this.toast(a.realName + ' 님이 나갔습니다'); a.alive = false; a.hp = 0; a.deadT = 9; a.av.root.visible = false; } break; }
+      case 'end': this.finishDuel(m); break;
+      case 'abort': this.endWith({ win: false, title: '대전이 취소됐어요', sub: '상대가 입장하지 않았습니다', coins: 0, xp: 0, rows: [], mode: 'duel', practice: true }); break;
+      case 'closed': if (!this.over) this.endWith({ win: false, title: '연결이 끊겼어요', sub: '서버와의 연결이 종료되었습니다', coins: 0, xp: 0, rows: [], mode: 'duel', practice: true }); break;
+    }
+  }
+  finishDuel(m) {
+    const D = this.duel, my = D.init.team, win = m.winner === my, P = this.player, prac = !!this.opts.practice;
+    const r = m.rating && m.rating[D.init.you];
+    const coins = prac ? (win ? 40 : 10) : (win ? 120 : 40), xp = prac ? (win ? 40 : 15) : (win ? 100 : 35);
+    this.endWith({ win, title: win ? '승리' : '패배', sub: (m.forfeit ? '상대가 떠났어요 · ' : '') + m.score[my] + ' : ' + m.score[1 - my], coins, xp, rows: [['킬', P.kills], ['데스', P.deaths], ['헤드샷', this.stats.heads]], mode: 'duel', rating: r, practice: prac });
   }
   zombieHit(z, t) {
     z.av.swing = 0.25; this.damage(t, z.zdmg, z, false, null);
@@ -352,8 +408,10 @@ export class Match {
       this.timeLeft -= dt;
       if (this.timeLeft <= 0 && !this.over) this.timeUp();
     }
+    if (this.net && this.net.tick) this.net.tick(dt);
     this.updatePlayer(dt, input);
     for (const a of this.actors) {
+      if (a.remote && a.tgt) { const k = Math.min(1, dt * 14), t = a.tgt, px = a.pos.x, pz = a.pos.z; a.pos.x += (t.x - a.pos.x) * k; a.pos.y += (t.y - a.pos.y) * k; a.pos.z += (t.z - a.pos.z) * k; let dy = t.yaw - a.yaw; while (dy > Math.PI) dy -= 6.2832; while (dy < -Math.PI) dy += 6.2832; a.yaw += dy * k; a.pitch += (t.pitch - a.pitch) * k; a.moveSpeed = Math.hypot(a.pos.x - px, a.pos.z - pz) / Math.max(dt, 0.001); }
       if (a.invuln > 0) a.invuln -= dt;
       if (a.cool > 0) a.cool -= dt;
       if (a.reloadT > 0) { a.reloadT -= dt; if (a.reloadT <= 0) { const w = a.weapon; if (w && w.type === 'gun') a.ammo[a.cur] = w.mag; } }
@@ -379,7 +437,7 @@ export class Match {
     this.updateCamera(dt);
     this.updateHud(dt);
   }
-  canRespawn(a) { if (this.mode === 'zombie') return false; return true; }
+  canRespawn(a) { if (this.mode === 'zombie' || this.mode === 'duel') return false; return true; }
   respawn(a) {
     a.alive = true; a.hp = a.maxHp; a.deadT = 0; a.invuln = 2; a.vel.set(0, 0, 0);
     if (this.mode === 'tdm') this.teamSpawn(a); else if (this.mode === 'gungame') { this.farSpawn(a); this.gungameWeapon(a); }
@@ -498,6 +556,10 @@ export class Match {
     const P = this.player, m = this.mode;
     if (m === 'tdm') {
       if (!this.over && Math.max(this.score[0], this.score[1]) >= this.scoreLimit) this.finishTDM();
+    } else if (m === 'duel' && !this.over) {
+      const D = this.duel; if (D.live) D.time = Math.max(0, D.time - dt);
+      this.stSend -= dt;
+      if (this.stSend <= 0 && P.alive) { this.stSend = 0.066; const f = (v) => +v.toFixed(2); this.net.send({ t: 'st', x: f(P.pos.x), y: f(P.pos.y), z: f(P.pos.z), yaw: f(P.yaw), pitch: f(P.pitch), w: P.weapon ? P.weapon.id : null }); }
     } else if (m === 'zombie' && !this.over) this.zombieUpdate(dt);
     else if (m === 'obby' && !this.over) {
       if (this.frozen <= 0) this.runT += dt;
@@ -626,7 +688,7 @@ export class Match {
   updateHudStatic() {
     const m = this.mode;
     $('hud').dataset.mode = m;
-    $('topscore').style.display = (m === 'tdm' || m === 'gungame' || m === 'zombie' || m === 'obby') ? '' : 'none';
+    $('topscore').style.display = (m === 'tdm' || m === 'gungame' || m === 'zombie' || m === 'obby' || m === 'duel') ? '' : 'none';
     $('buildbar').style.display = m === 'build' ? 'flex' : 'none';
     $('buildhelp').style.display = m === 'build' ? '' : 'none';
     $('vitals').style.display = (m === 'build' || m === 'obby') ? 'none' : '';
@@ -651,16 +713,28 @@ export class Match {
     $('slots').innerHTML = P.inv.length > 1 ? P.inv.map((x, i) => `<span class="${i === P.cur ? 'on' : ''}"><em>${i + 1}</em>${x.name}</span>`).join('') : '';
     const ts = $('topscore');
     if (m === 'tdm') ts.innerHTML = `<div class="sc a">${this.score[0]}</div><div class="mid"><small>${this.scoreLimit}킬 승리</small><b>${fmtTime(this.timeLeft)}</b></div><div class="sc b">${this.score[1]}</div>`;
+    else if (m === 'duel') { const D = this.duel, t = D.init.team; ts.innerHTML = `<div class="sc a">${D.score[t]}</div><div class="mid"><small>라운드 ${D.round} · ${D.wins}선승</small><b>${fmtTime(D.live ? D.time : 90)}</b></div><div class="sc b">${D.score[1 - t]}</div>`; this.updateTags(); }
     else if (m === 'gungame') ts.innerHTML = `<div class="mid wide"><small>내 무기 단계</small><b>${Math.min(P.level + 1, GG_ORDER.length)} / ${GG_ORDER.length}</b><small>${fmtTime(this.timeLeft)}</small></div>`;
     else if (m === 'zombie') { const z = this.actors.filter((a) => a.zombie && a.alive).length + (this.toSpawn || 0); ts.innerHTML = `<div class="mid wide"><small>${this.waveActive ? '남은 좀비 ' + z : '다음 웨이브 ' + Math.ceil(this.interT) + '초'}</small><b>웨이브 ${this.wave}</b><small>처치 ${this.zKills}</small></div>`; }
     else if (m === 'obby') ts.innerHTML = `<div class="mid wide"><small>체크포인트 ${this.cpIdx}/${this.world.meta.checkpoints.length - 1}</small><b>${fmtTime2(this.runT)}</b><small>추락 ${this.falls}</small></div>`;
-    if (!P.alive && m !== 'obby') { const sec = Math.max(0, Math.ceil(P.respawnT)); $('deathmsg').innerHTML = m === 'zombie' ? '<b>쓰러졌습니다</b>' : `<b>${this.deathInfo && this.deathInfo !== P ? this.deathInfo.name + ' 에게 처치당함' : '처치당했습니다'}</b><span>${sec}초 후 부활</span>`; }
+    if (!P.alive && m !== 'obby') { const sec = Math.max(0, Math.ceil(P.respawnT)); $('deathmsg').innerHTML = m === 'zombie' ? '<b>쓰러졌습니다</b>' : m === 'duel' ? '<b>처치당했습니다</b><span>다음 라운드를 기다리는 중</span>' : `<b>${this.deathInfo && this.deathInfo !== P ? this.deathInfo.name + ' 에게 처치당함' : '처치당했습니다'}</b><span>${sec}초 후 부활</span>`; }
     // 스코어보드
     if (this.app.input.keys.Tab) { this._sbT = (this._sbT || 0) - dt; if (this._sbT <= 0) { this._sbT = 0.25; this.renderScoreboard(); } $('score').classList.add('on'); } else $('score').classList.remove('on');
     // 십자선 벌어짐
     const sp = (w ? w.spread * 150 : 0) + Math.min(1, P.moveSpeed / 6) * 7 + this.kick * 8;
     $('cross').style.setProperty('--g', (4 + sp * (P.ads ? 0.3 : 1)) + 'px');
     $('cross').style.opacity = this.adsT > 0.85 && w && w.id === 'sniper' ? 0 : 1;
+  }
+  updateTags() {
+    const box = $('tags'), v = new THREE.Vector3();
+    for (const a of this.actors) {
+      if (a.isPlayer) continue;
+      if (!a.tag) { a.tag = document.createElement('div'); a.tag.className = 'tag ' + (a.team === this.player.team ? 'ally' : 'foe'); a.tag.innerHTML = '<span></span><i><b></b></i>'; a.tag.firstChild.textContent = a.realName || a.name; box.appendChild(a.tag); }
+      v.set(a.pos.x, a.pos.y + 2.15 * a.scale, a.pos.z).project(this.cam);
+      const show = a.alive && v.z < 1 && Math.abs(v.x) < 1.1 && this.world.los(this.cam.position.x, this.cam.position.y, this.cam.position.z, a.pos.x, a.pos.y + 1.2, a.pos.z) || (a.alive && a.team === this.player.team && v.z < 1);
+      a.tag.style.display = show ? '' : 'none';
+      if (show) { a.tag.style.left = ((v.x + 1) / 2 * innerWidth) + 'px'; a.tag.style.top = ((1 - v.y) / 2 * innerHeight) + 'px'; a.tag.lastChild.firstChild.style.width = Math.max(0, a.hp / a.maxHp * 100) + '%'; }
+    }
   }
   renderScoreboard() {
     const rows = this.actors.filter((a) => !a.zombie).sort((a, b) => (b.level - a.level) || (b.kills - a.kills));
@@ -669,6 +743,7 @@ export class Match {
   }
 
   dispose() {
+    if (this.net) this.net.close(); $('tags').innerHTML = '';
     this.cam.removeFromParent(); this.cam.clear(); this.fx.clear();
     this.world.dispose();
     this.scene.traverse((o) => { if (o.geometry && o.geometry.dispose && !o.geometry.userData?.shared) { /* 공유 지오메트리라 유지 */ } });

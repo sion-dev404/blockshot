@@ -1,0 +1,13 @@
+{
+  "name": "blockshot-online",
+  "main": "index.js",
+  "compatibility_date": "2025-03-01",
+  "durable_objects": {
+    "bindings": [
+      { "name": "MM", "class_name": "Matchmaker" },
+      { "name": "ROOM", "class_name": "Room" },
+      { "name": "LADDER", "class_name": "Ladder" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Matchmaker", "Room", "Ladder"] }]
+}

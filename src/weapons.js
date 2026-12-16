@@ -15,6 +15,15 @@ export const WEAPONS = {
   lmg: { id: 'lmg', name: '헤비 경기관총', type: 'gun', dmg: 21, rpm: 720, auto: true, mag: 80, reload: 3.6, spread: 0.02, move: 0.04, range: 80, pellets: 1, kick: 0.012, zoom: 1.35, price: 1500, desc: '탄이 넉넉한 제압 사격 무기.',
     parts: [[0.09, 0.12, 0.62, 0, 0.03, -0.22, 0x7c2d2d], [0.035, 0.035, 0.3, 0, 0.05, -0.7, 0x2b2f38], [0.14, 0.14, 0.14, 0, -0.14, -0.15, 0x3a3f48], [0.06, 0.12, 0.07, 0, -0.07, 0.02, 0x2b2f38], [0.06, 0.13, 0.24, 0, -0.01, 0.2, 0x7c2d2d]], muzzle: -0.87 },
 };
+WEAPONS.revolver = { id: 'revolver', name: '리볼버', type: 'gun', dmg: 58, rpm: 150, auto: false, mag: 6, reload: 1.9, spread: 0.004, move: 0.03, range: 90, pellets: 1, kick: 0.045, zoom: 1.4, price: 0, desc: '한 발 한 발이 묵직한 보조 무기.',
+  parts: [[0.06, 0.09, 0.34, 0, 0.04, -0.16, 0x9ca3af], [0.055, 0.14, 0.07, 0, -0.06, 0.02, 0x5a3d26], [0.07, 0.07, 0.07, 0, 0.0, -0.02, 0x6b7280]], muzzle: -0.36 };
+WEAPONS.dmr = { id: 'dmr', name: '정밀 소총', type: 'gun', dmg: 46, rpm: 260, auto: false, mag: 10, reload: 2.1, spread: 0.003, move: 0.05, range: 140, pellets: 1, kick: 0.03, zoom: 2.2, price: 900, desc: '중거리에서 정확하게 끊어 쏘는 단발 소총.',
+  parts: [[0.07, 0.1, 0.7, 0, 0.03, -0.26, 0x6d28d9], [0.03, 0.03, 0.4, 0, 0.04, -0.8, 0x2b2f38], [0.05, 0.14, 0.08, 0, -0.1, -0.2, 0x2b2f38], [0.055, 0.12, 0.07, 0, -0.07, 0.02, 0x2b2f38], [0.06, 0.13, 0.24, 0, -0.01, 0.2, 0x6d28d9], [0.045, 0.05, 0.2, 0, 0.12, -0.25, 0x2b2f38]], muzzle: -1.0 };
+WEAPONS.fists = { id: 'fists', name: '맨주먹', type: 'melee', dmg: 24, rpm: 280, range: 2.2, price: 0, desc: '빠르게 연타하는 근접 공격.',
+  parts: [[0.13, 0.13, 0.16, 0, 0, -0.06, 0xf1c9a5]], muzzle: -0.2 };
+WEAPONS.axe = { id: 'axe', name: '블록 도끼', type: 'melee', dmg: 80, rpm: 75, range: 2.9, price: 0, desc: '느리지만 한 방이 강한 근접 무기.',
+  parts: [[0.05, 0.05, 0.62, 0, 0, -0.28, 0x6b4a2b], [0.05, 0.22, 0.16, 0, 0.08, -0.5, 0x9ca3af]], muzzle: -0.6 };
+for (const w of Object.values(WEAPONS)) w.slot = w.type === 'melee' ? 'melee' : (w.id === 'pistol' || w.id === 'revolver') ? 'secondary' : 'primary';
 export const GUN_ORDER = ['pistol', 'smg', 'rifle', 'shotgun', 'lmg', 'sniper'];
 export const GG_ORDER = ['pistol', 'shotgun', 'smg', 'rifle', 'lmg', 'sniper', 'knife'];
 
