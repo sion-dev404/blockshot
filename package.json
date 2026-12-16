@@ -1,0 +1,9 @@
+{
+  "name": "blockshot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "블록샷 — 블록 세계 슈팅 플랫폼 (무과금)",
+  "scripts": { "dev": "vite", "build": "vite build", "preview": "vite preview" },
+  "devDependencies": { "vite": "^6.4.1", "three": "^0.170.0" }
+}

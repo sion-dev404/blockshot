@@ -1,0 +1,288 @@
+import * as THREE from 'three';
+import { Match, fmtTime2 } from './game.js';
+import { World, mapArena, mapZombie, mapObby, mapFlat, PALETTE } from './world.js';
+import { makeAvatar, lam } from './avatar.js';
+import { WEAPONS, HATS, SKINS, COLORS } from './weapons.js';
+import { initAudio, setVolume, sfx } from './audio.js';
+
+const $ = (id) => document.getElementById(id);
+const hex = (n) => '#' + n.toString(16).padStart(6, '0');
+
+// ---------- 저장 ----------
+const KEY = 'blockshot.save.v1', WKEY = 'blockshot.world.v1';
+function defaults() {
+  return {
+    coins: 600, xp: 0, owned: ['pistol', 'knife', 'smg'], primary: 'smg', hats: ['none'],
+    avatar: { skin: SKINS[0], shirt: COLORS[0], pants: 0x1f2937, hat: 'none' },
+    settings: { sens: 1, fov: 80, vol: 0.6, diff: 'normal', tps: false },
+    obbyBest: 0, zBest: 0,
+  };
+}
+function loadSave() {
+  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s) { const d = defaults(); return { ...d, ...s, avatar: { ...d.avatar, ...s.avatar }, settings: { ...d.settings, ...s.settings } }; } } catch (e) { }
+  return defaults();
+}
+const save = loadSave();
+const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch (e) { } };
+const level = (xp) => Math.floor(Math.sqrt(xp / 60)) + 1;
+const lvStart = (l) => (l - 1) * (l - 1) * 60;
+
+// ---------- 렌더러 ----------
+const canvas = $('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+const camera = new THREE.PerspectiveCamera(80, 1, 0.05, 260);
+function resize() { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize();
+
+const input = { keys: {}, mouse: { left: false, right: false, pressed: false }, dx: 0, dy: 0, wheel: 0, slot: -1, pressR: false, btn: 0 };
+const app = {
+  save, camera, input,
+  loadCustomWorld() { try { const s = localStorage.getItem(WKEY); if (!s) return null; const w = mapFlat(); w.decode(s); return w; } catch (e) { return null; } },
+  saveCustomWorld(w) { try { localStorage.setItem(WKEY, w.encode()); } catch (e) { alert('저장 공간이 부족합니다'); } },
+  onMatchEnd,
+};
+
+// ---------- 로비 3D ----------
+const lobby = new THREE.Scene();
+lobby.background = new THREE.Color(0xa9d8ff); lobby.fog = new THREE.Fog(0xa9d8ff, 20, 70);
+lobby.add(new THREE.AmbientLight(0xffffff, 1.2));
+const ls = new THREE.DirectionalLight(0xffffff, 1.3); ls.position.set(3, 6, 4); lobby.add(ls);
+let lobbyAvatar = null, lobbyYaw = 0.5, lobbyDrag = false;
+(function buildLobbyDecor() {
+  const g = new THREE.BoxGeometry(1, 1, 1);
+  const grass = new THREE.MeshLambertMaterial({ color: 0x6bbf59 }), dirt = new THREE.MeshLambertMaterial({ color: 0x8a6a4a }), stone = new THREE.MeshLambertMaterial({ color: 0x9aa0a8 });
+  const base = new THREE.Mesh(g, grass); base.scale.set(22, 1, 22); base.position.set(0, -0.5, 0); lobby.add(base);
+  const d = new THREE.Mesh(g, dirt); d.scale.set(22, 3, 22); d.position.set(0, -2.5, 0); lobby.add(d);
+  const pod = new THREE.Mesh(g, stone); pod.scale.set(3.2, 0.3, 3.2); pod.position.set(-1.5, 0.15, 0); lobby.add(pod);
+  const wood = new THREE.MeshLambertMaterial({ color: 0x5a3d26 }), leaf = new THREE.MeshLambertMaterial({ color: 0x2f7d3a });
+  const tree = (x, z, h) => { const t = new THREE.Mesh(g, wood); t.scale.set(0.8, h, 0.8); t.position.set(x, h / 2, z); lobby.add(t); const l = new THREE.Mesh(g, leaf); l.scale.set(3.6, 2.4, 3.6); l.position.set(x, h + 0.8, z); lobby.add(l); };
+  tree(-8, -6, 4); tree(7, -9, 5); tree(-10, 2, 3.5); tree(9, 3, 4); tree(2, -11, 4.5);
+  const crate = (x, z, s, c) => { const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: c })); m.scale.setScalar(s); m.position.set(x, s / 2, z); lobby.add(m); };
+  crate(3.2, -2, 1.2, 0xc89b5e); crate(4.4, -1.6, 0.9, 0xc0583f); crate(3.6, -3.4, 1.0, 0x4a8fe0);
+  const cm = new THREE.MeshBasicMaterial({ color: 0xffffff }); for (let i = 0; i < 8; i++) { const c = new THREE.Mesh(g, cm); c.scale.set(6 + Math.random() * 6, 1.6, 3 + Math.random() * 3); c.position.set(-30 + Math.random() * 60, 14 + Math.random() * 6, -25 - Math.random() * 15); lobby.add(c); }
+})();
+function rebuildLobbyAvatar() {
+  if (lobbyAvatar) lobby.remove(lobbyAvatar.root);
+  lobbyAvatar = makeAvatar({ ...save.avatar, accent: 0xffffff });
+  lobbyAvatar.setGun(save.primary);
+  lobbyAvatar.root.position.set(-1.5, 0.3, 0);
+  lobby.add(lobbyAvatar.root);
+}
+
+// ---------- 썸네일 ----------
+const thumbs = {};
+function makeThumb(key, world) { const c = document.createElement('canvas'); world.topView(c); thumbs[key] = c; return c; }
+function drawThumbs() {
+  makeThumb('arena', mapArena()); makeThumb('zombie', mapZombie()); makeThumb('obby', mapObby());
+  const cw = app.loadCustomWorld(); makeThumb('custom', cw || mapFlat());
+}
+
+// ---------- 로비 UI ----------
+let tab = 'play';
+const MODES = [
+  { id: 'tdm', name: '팀 데스매치', tag: '5 대 5 · 봇 대전', desc: '아군 4명과 함께 30킬을 먼저 채우세요. 크로스 아레나에서 벌어지는 정통 팀전입니다.', map: 'arena' },
+  { id: 'gungame', name: '총기 진급전', tag: '8인 개인전', desc: '한 명을 처치할 때마다 다음 무기로 진급해요. 마지막은 검 한 방!', map: 'arena' },
+  { id: 'zombie', name: '좀비 서바이벌', tag: '1인 + 경비병 2명', desc: '폐허 마을에 밀려오는 좀비를 막아내세요. 웨이브가 오를수록 거세집니다.', map: 'zombie' },
+  { id: 'obby', name: '스카이 장애물 코스', tag: '1인 · 기록 경쟁', desc: '용암 위 하늘길을 건너 깃발까지. 체크포인트가 있어서 편해요.', map: 'obby' },
+  { id: 'custom', name: '내 월드 팀전', tag: '내가 만든 맵에서', desc: '직접 만든 월드에서 봇과 팀전을 즐겨요.', map: 'custom' },
+  { id: 'build', name: '만들기 스튜디오', tag: '창작 · 코드로 공유', desc: '블록을 쌓아 나만의 월드를 만들고, 코드로 친구에게 보내보세요.', map: 'custom' },
+];
+function record(m) {
+  if (m.id === 'obby') return save.obbyBest ? `최고 기록 ${fmtTime2(save.obbyBest)}` : '아직 기록 없음';
+  if (m.id === 'zombie') return save.zBest ? `최고 웨이브 ${save.zBest}` : '아직 기록 없음';
+  return '';
+}
+function renderTop() {
+  const l = level(save.xp), a = lvStart(l), b = lvStart(l + 1);
+  $('lvText').textContent = 'Lv.' + l; $('xpFill').style.width = ((save.xp - a) / (b - a) * 100) + '%';
+  $('coinText').textContent = save.coins.toLocaleString();
+}
+function swatches(list, cur, key) {
+  return `<div class="sw-row">${list.map((c) => `<div class="swc ${c === cur ? 'on' : ''}" data-k="${key}" data-v="${c}" style="background:${hex(c)}"></div>`).join('')}</div>`;
+}
+function weaponSide(def) {
+  const c = document.createElement('canvas'); c.width = 260; c.height = 84; const g = c.getContext('2d');
+  const s = 130 / (def.id === 'sniper' ? 1.4 : def.id === 'knife' ? 0.9 : 1.1);
+  const ox = 130 + (def.id === 'sniper' ? 70 : 40) * 0 + 40, oy = 44;
+  let minx = 1e9, maxx = -1e9; for (const p of def.parts) { minx = Math.min(minx, -(p[5] + p[2] / 2)); maxx = Math.max(maxx, -(p[5] - p[2] / 2)); }
+  const cx = (minx + maxx) / 2;
+  for (const [w, h, d, x, y, z, col] of def.parts) {
+    g.fillStyle = hex(col); g.fillRect(130 + (-z - cx - d / 2) * s, oy - (y + h / 2) * s, d * s, h * s);
+  }
+  return c;
+}
+function render() {
+  renderTop();
+  const p = $('panel'); p.innerHTML = '';
+  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  if (tab === 'play') {
+    p.innerHTML = `<div class="ph"><h2>게임 선택</h2><div class="seg" id="diffSeg">${[['easy', '쉬움'], ['normal', '보통'], ['hard', '어려움']].map(([k, n]) => `<button data-d="${k}" class="${save.settings.diff === k ? 'on' : ''}">봇 ${n}</button>`).join('')}</div></div>
+    <div class="grid">${MODES.map((m) => `<div class="gcard" data-m="${m.id}"><canvas data-th="${m.map}"></canvas><div class="gb"><span class="tag">${m.tag}</span><h3>${m.name}</h3><p>${m.desc}</p><div class="rec">${record(m)}</div></div></div>`).join('')}</div>
+    <div class="help"><b>W A S D</b> 이동 <b>Shift</b> 달리기 <b>Space</b> 점프 <b>좌클릭</b> 사격 <b>우클릭</b> 조준 <b>R</b> 재장전 <b>1 2 3</b>/<b>휠</b> 무기 교체 <b>V</b> 3인칭 <b>Tab</b> 점수판 <b>Esc</b> 메뉴</div>`;
+    p.querySelectorAll('canvas[data-th]').forEach((c) => { const src = thumbs[c.dataset.th]; if (!src) return; c.width = src.width; c.height = src.height; c.getContext('2d').drawImage(src, 0, 0); });
+    p.querySelectorAll('.gcard').forEach((c) => c.addEventListener('click', () => startMatch(c.dataset.m)));
+    p.querySelectorAll('#diffSeg button').forEach((b) => b.addEventListener('click', () => { save.settings.diff = b.dataset.d; persist(); sfx('click'); render(); }));
+  } else if (tab === 'avatar') {
+    p.innerHTML = `<div class="ph"><h2>아바타 꾸미기</h2><span>모든 게임에서 이 모습으로 나와요</span></div>
+    <div class="sec"><h4>피부색</h4>${swatches(SKINS, save.avatar.skin, 'skin')}</div>
+    <div class="sec"><h4>상의</h4>${swatches(COLORS, save.avatar.shirt, 'shirt')}</div>
+    <div class="sec"><h4>하의</h4>${swatches([0x1f2937, 0x374151, 0x1e3a8a, 0x7f1d1d, 0x14532d, 0x78350f, 0xe5e7eb], save.avatar.pants, 'pants')}</div>
+    <div class="sec"><h4>모자</h4><div class="hat-row">${Object.entries(HATS).map(([k, h]) => { const own = save.hats.includes(k); return `<button class="item ${save.avatar.hat === k ? 'on' : ''}" data-hat="${k}"><b>${h.name}</b><small>${own ? (save.avatar.hat === k ? '착용 중' : '보유') : h.price.toLocaleString() + ' 코인'}</small></button>`; }).join('')}</div></div>`;
+    p.querySelectorAll('.swc').forEach((e) => e.addEventListener('click', () => { save.avatar[e.dataset.k] = +e.dataset.v; persist(); sfx('click'); rebuildLobbyAvatar(); render(); }));
+    p.querySelectorAll('[data-hat]').forEach((e) => e.addEventListener('click', () => {
+      const k = e.dataset.hat, h = HATS[k];
+      if (!save.hats.includes(k)) { if (save.coins < h.price) { sfx('lose'); return; } save.coins -= h.price; save.hats.push(k); sfx('check'); }
+      save.avatar.hat = k; persist(); rebuildLobbyAvatar(); render();
+    }));
+  } else if (tab === 'armory') {
+    const ids = ['smg', 'rifle', 'shotgun', 'sniper', 'lmg'];
+    p.innerHTML = `<div class="ph"><h2>무기고</h2><span>주무기를 고르면 모든 팀전·좀비전에서 사용해요</span></div>
+    <div class="wgrid">${ids.map((id) => { const w = WEAPONS[id], own = save.owned.includes(id), eq = save.primary === id; const dps = Math.round(w.dmg * w.pellets * w.rpm / 60);
+      const bar = (v, m) => `<i><b style="width:${Math.min(100, v / m * 100)}%"></b></i>`;
+      return `<div class="wcard ${eq ? 'on' : ''}"><canvas data-w="${id}" width="260" height="84"></canvas><h3>${w.name}<span style="font-size:12px;color:var(--muted)">${own ? (eq ? '장착 중' : '보유') : w.price.toLocaleString() + ' 코인'}</span></h3><p>${w.desc}</p>
+      <div class="stat">위력${bar(w.dmg * Math.min(w.pellets, 4), 110)}</div><div class="stat">연사${bar(w.rpm, 850)}</div><div class="stat">사거리${bar(w.range, 200)}</div><div class="stat">탄창${bar(w.mag, 80)}</div>
+      <button class="btn ${own && !eq ? 'primary' : ''} sm" data-w="${id}" ${eq ? 'disabled' : ''}>${eq ? '장착 중' : own ? '장착하기' : '구매하기'}</button></div>`; }).join('')}</div>
+    <div class="help">기본 보조 무기는 <b>블록 권총</b>, 근접 무기는 <b>블록 검</b>이에요. 게임에서 이기면 코인을 얻습니다.</div>`;
+    p.querySelectorAll('canvas[data-w]').forEach((c) => c.getContext('2d').drawImage(weaponSide(WEAPONS[c.dataset.w]), 0, 0));
+    p.querySelectorAll('button[data-w]').forEach((b) => b.addEventListener('click', () => {
+      const id = b.dataset.w, w = WEAPONS[id];
+      if (!save.owned.includes(id)) { if (save.coins < w.price) { sfx('lose'); b.textContent = '코인이 부족해요'; return; } save.coins -= w.price; save.owned.push(id); sfx('check'); }
+      save.primary = id; persist(); lobbyAvatar.setGun(id); render();
+    }));
+  } else if (tab === 'settings') {
+    const s = save.settings;
+    p.innerHTML = `<div class="ph"><h2>설정</h2></div>
+    <div class="field"><label>마우스 감도</label><input type="range" id="sSens" min="0.3" max="2.5" step="0.05" value="${s.sens}"><output>${s.sens}</output></div>
+    <div class="field"><label>시야각(FOV)</label><input type="range" id="sFov" min="65" max="105" step="1" value="${s.fov}"><output>${s.fov}</output></div>
+    <div class="field"><label>효과음 볼륨</label><input type="range" id="sVol" min="0" max="1" step="0.05" value="${s.vol}"><output>${Math.round(s.vol * 100)}%</output></div>
+    <div class="field"><label>기본 시점</label><div class="seg"><button data-t="0" class="${!s.tps ? 'on' : ''}">1인칭</button><button data-t="1" class="${s.tps ? 'on' : ''}">3인칭</button></div></div>
+    <div class="field"><label>저장 데이터</label><button class="btn sm" id="sReset">진행 상황 초기화</button></div>
+    <div class="help">진행 상황은 이 브라우저에 저장돼요. 직접 만든 월드는 만들기 스튜디오의 <b>월드 코드</b>로 백업하거나 친구에게 보낼 수 있어요.</div>`;
+    const bind = (id, k, fmt = (v) => v) => { const e = $(id); e.addEventListener('input', () => { s[k] = +e.value; e.nextElementSibling.textContent = fmt(+e.value); if (k === 'vol') setVolume(s.vol); persist(); }); };
+    bind('sSens', 'sens'); bind('sFov', 'fov'); bind('sVol', 'vol', (v) => Math.round(v * 100) + '%');
+    p.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => { s.tps = b.dataset.t === '1'; persist(); render(); }));
+    $('sReset').addEventListener('click', () => { if (confirm('코인·무기·아바타 등 모든 진행 상황이 지워집니다. 계속할까요?')) { localStorage.removeItem(KEY); location.reload(); } });
+  }
+}
+$('tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; initAudio(); tab = b.dataset.tab; sfx('click'); render(); });
+
+// 로비 아바타 회전
+canvas.addEventListener('pointerdown', (e) => { if (state === 'lobby') { lobbyDrag = true; canvas.setPointerCapture(e.pointerId); } });
+canvas.addEventListener('pointermove', (e) => { if (lobbyDrag && state === 'lobby') lobbyYaw += e.movementX * 0.01; });
+canvas.addEventListener('pointerup', () => { lobbyDrag = false; });
+
+// ---------- 매치 흐름 ----------
+let state = 'boot', match = null, lastMode = null, wasLocked = false;
+function startMatch(modeId) {
+  initAudio(); setVolume(save.settings.vol); sfx('click');
+  lastMode = modeId;
+  if (match) { match.dispose(); match = null; }
+  match = new Match(app, modeId);
+  window.__bs.match = match;
+  state = 'play'; wasLocked = false;
+  $('lobby').hidden = true; $('hud').hidden = false; $('pause').hidden = true; $('result').hidden = true;
+  match.paused = false;
+  input.keys = {}; input.mouse.left = input.mouse.right = input.mouse.pressed = false; input.dx = input.dy = 0;
+  requestLock();
+}
+function requestLock() {
+  if (!document.pointerLockElement) { try { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => { }); } catch (e) { } }
+}
+function toLobby() {
+  if (match) { if (match.mode === 'build' && match.changed) match.saveWorld(); match.dispose(); match = null; window.__bs.match = null; }
+  if (document.pointerLockElement) document.exitPointerLock();
+  state = 'lobby'; $('hud').hidden = true; $('pause').hidden = true; $('result').hidden = true; $('lobby').hidden = false;
+  rebuildLobbyAvatar(); drawThumbs(); render();
+}
+function onMatchEnd(res, m) {
+  if (state !== 'play') return;
+  if (document.pointerLockElement) document.exitPointerLock();
+  const l0 = level(save.xp);
+  save.coins += res.coins; save.xp += res.xp;
+  if (res.mode === 'obby' && res.best && (!save.obbyBest || res.best < save.obbyBest)) save.obbyBest = res.best;
+  if (res.mode === 'zombie' && res.best > save.zBest) save.zBest = res.best;
+  persist();
+  const l1 = level(save.xp);
+  state = 'result';
+  $('resTitle').textContent = res.title; $('resTitle').style.color = res.win ? '#2563eb' : '#1f2937';
+  $('resSub').textContent = res.sub;
+  $('resRows').innerHTML = res.rows.map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`).join('');
+  $('resReward').innerHTML = `<span>+${res.coins} 코인</span><span class="xp">+${res.xp} XP</span>${l1 > l0 ? `<span class="up">레벨 업! Lv.${l1}</span>` : ''}`;
+  $('result').hidden = false; $('hud').hidden = true;
+}
+$('rAgain').addEventListener('click', () => startMatch(lastMode));
+$('rLobby').addEventListener('click', toLobby);
+
+// 일시정지
+function pauseGame() { if (state !== 'play' || !match || match.over) return; match.paused = true; $('pause').hidden = false; $('buildMenu').hidden = match.mode !== 'build'; input.mouse.left = input.mouse.right = false; }
+function resumeGame() { if (!match) return; $('pause').hidden = true; match.paused = false; requestLock(); }
+document.addEventListener('pointerlockchange', () => {
+  const locked = document.pointerLockElement === canvas;
+  if (locked) wasLocked = true;
+  if (!locked && wasLocked && state === 'play') pauseGame();
+  if (!locked) wasLocked = false;
+});
+$('pResume').addEventListener('click', resumeGame);
+$('pLeave').addEventListener('click', toLobby);
+$('pSave').addEventListener('click', () => { match.saveWorld(); });
+$('pExport').addEventListener('click', async () => {
+  const code = match.exportCode();
+  try { await navigator.clipboard.writeText(code); alert('월드 코드를 복사했어요. 친구에게 붙여넣어 보내보세요.'); } catch (e) { prompt('아래 코드를 복사하세요', code); }
+});
+$('pImport').addEventListener('click', () => { const c = prompt('월드 코드를 붙여넣으세요'); if (!c) return; try { match.importCode(c); alert('월드를 불러왔어요.'); } catch (e) { alert(e.message || '코드가 올바르지 않습니다'); } });
+$('pReset').addEventListener('click', () => { if (confirm('지금 월드를 평지로 되돌릴까요?')) match.resetFlat(); });
+$('pPlayCustom').addEventListener('click', () => { match.saveWorld(); startMatch('custom'); });
+$('lockhint').addEventListener('click', requestLock);
+
+// ---------- 입력 ----------
+addEventListener('keydown', (e) => {
+  if (state !== 'play' || !match) return;
+  if (e.target.tagName === 'INPUT') return;
+  if (['Tab', 'Space', 'ArrowUp', 'ArrowDown', 'ControlLeft'].includes(e.code)) e.preventDefault();
+  if (e.repeat) return;
+  input.keys[e.code] = true;
+  if (/^Digit[0-9]$/.test(e.code)) { const n = +e.code.slice(5); input.slot = n === 0 ? 9 : n - 1; }
+  if (e.code === 'KeyR') input.pressR = true;
+  if (e.code === 'KeyV') { match.tps = !match.tps; }
+});
+addEventListener('keyup', (e) => { input.keys[e.code] = false; });
+addEventListener('blur', () => { input.keys = {}; });
+addEventListener('mousemove', (e) => { if (document.pointerLockElement === canvas && state === 'play') { input.dx += e.movementX; input.dy += e.movementY; } });
+addEventListener('mousedown', (e) => {
+  if (state !== 'play' || !match || match.paused) return;
+  if (document.pointerLockElement !== canvas) return;
+  if (e.button === 0) input.mouse.left = true; if (e.button === 2) input.mouse.right = true;
+  input.mouse.pressed = true; input.btn = e.button;
+});
+addEventListener('mouseup', (e) => { if (e.button === 0) input.mouse.left = false; if (e.button === 2) input.mouse.right = false; });
+addEventListener('wheel', (e) => { if (state === 'play' && match && !match.paused) input.wheel = Math.sign(e.deltaY); }, { passive: true });
+addEventListener('contextmenu', (e) => e.preventDefault());
+
+// ---------- 루프 ----------
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  if (state === 'lobby') {
+    if (!lobbyDrag) lobbyYaw += dt * 0.35;
+    if (lobbyAvatar) { lobbyAvatar.root.rotation.y = Math.PI + lobbyYaw; lobbyAvatar.animate(dt, 0, 0, true); }
+    camera.fov = 45; camera.updateProjectionMatrix();
+    camera.position.set(1.4, 1.9, 5.2); camera.lookAt(-0.2, 1.1, 0);
+    renderer.render(lobby, camera);
+  } else if ((state === 'play' || state === 'result') && match) {
+    match.update(state === 'result' ? dt * 0.5 : dt, input);
+    const showLock = state === 'play' && !match.paused && !document.pointerLockElement && !match.over;
+    $('lockhint').style.display = showLock ? 'block' : 'none';
+    renderer.render(match.scene, camera);
+  }
+  requestAnimationFrame(frame);
+}
+
+// 테스트용 훅
+window.__bs = { save, app, input, step: (n = 1, dt = 1 / 60) => { for (let i = 0; i < n; i++) match && match.update(dt, input); }, start: startMatch, render: () => match && renderer.render(match.scene, camera), get state() { return state; } };
+
+state = 'lobby';
+rebuildLobbyAvatar(); drawThumbs(); render();
+setTimeout(() => $('boot').classList.add('off'), 300);
+requestAnimationFrame(frame);
