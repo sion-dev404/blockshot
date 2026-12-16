@@ -402,14 +402,17 @@ export class Match {
     // 반동 회복
     if (!ms.left && this.recoilAcc > 0) { const r = Math.min(this.recoilAcc, dt * 0.35); P.pitch -= r; this.recoilAcc -= r; }
     if (!P.alive) return;
-    const f = (k.KeyW ? 1 : 0) - (k.KeyS ? 1 : 0), s = (k.KeyD ? 1 : 0) - (k.KeyA ? 1 : 0);
+    let f = (k.KeyW ? 1 : 0) - (k.KeyS ? 1 : 0), s = (k.KeyD ? 1 : 0) - (k.KeyA ? 1 : 0);
+    const jy = input.joy;
+    if (jy && (jy.x || jy.y)) { f = clamp(f - jy.y, -1, 1); s = clamp(s + jy.x, -1, 1); }
+    const joySprint = !!jy && -jy.y > 0.85 && this.mode !== 'build';
     const sy = Math.sin(P.yaw), cy = Math.cos(P.yaw);
     let wx = f * -sy + s * cy, wz = f * -cy + s * -sy; const l = Math.hypot(wx, wz); if (l > 1) { wx /= l; wz /= l; }
     const w = P.weapon;
     P.ads = !!ms.right && !!w && w.type === 'gun' && this.mode !== 'build' && P.reloadT <= 0;
     let speed = 5.5;
     if (this.mode === 'build') speed = k.ControlLeft ? 18 : 9;
-    else if (k.ShiftLeft && f > 0 && !P.ads) speed = 7.8;
+    else if (((k.ShiftLeft && f > 0) || joySprint) && !P.ads) speed = 7.8;
     if (P.ads) speed *= 0.6; if (w && w.id === 'knife') speed *= 1.1;
     const frozen = this.frozen > 0 || this.over;
     moveActor(this.world, P, dt, {

@@ -105,3 +105,39 @@ input[type=text]{border:1px solid var(--line);border-radius:8px;padding:9px 12px
 #score{position:absolute;left:50%;top:18%;transform:translateX(-50%);background:rgba(15,23,42,.8);border-radius:12px;padding:12px 18px;display:none;min-width:360px;text-shadow:none}#score.on{display:block}
 #score table{width:100%;border-collapse:collapse;font-size:14px}#score th{text-align:left;opacity:.6;font-weight:600;padding:4px 10px}#score td{padding:5px 10px}#score tr.me{background:rgba(255,255,255,.14)}#score tr.t0 td:first-child{color:#93c5fd}#score tr.t1 td:first-child{color:#fca5a5}
 #lockhint{position:absolute;bottom:12%;left:50%;transform:translateX(-50%);background:rgba(15,23,42,.75);padding:8px 18px;border-radius:20px;font-size:14px;display:none;pointer-events:auto;cursor:pointer}
+
+/* 터치 */
+#touch{display:none;position:absolute;inset:0;pointer-events:none;text-shadow:none}
+body.touch #touch{display:block}body.touch #lockhint{display:none!important}
+#joyZone{position:absolute;left:0;bottom:0;width:42%;height:62%;pointer-events:auto;touch-action:none}
+#joyBase{display:none;position:fixed;width:120px;height:120px;border-radius:50%;background:rgba(255,255,255,.18);border:2px solid rgba(255,255,255,.5)}
+#joyKnob{position:absolute;left:35px;top:35px;width:50px;height:50px;border-radius:50%;background:rgba(255,255,255,.75)}
+#lookZone{position:absolute;left:42%;right:0;top:0;bottom:0;pointer-events:auto;touch-action:none}
+.tb{position:absolute;pointer-events:auto;touch-action:none;border-radius:50%;width:64px;height:64px;background:rgba(15,23,42,.45);border:2px solid rgba(255,255,255,.6);color:#fff;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.tb.down{background:rgba(37,99,235,.8)}
+#tbMenu,#tbView,#tbScore{width:auto;height:34px;border-radius:17px;padding:0 14px;font-size:12px}
+#tbMenu{left:14px;top:12px}#tbView{left:74px;top:12px}#tbScore{left:134px;top:12px}
+#tbFire{right:34px;bottom:34px;width:92px;height:92px;background:rgba(220,38,38,.55);font-size:16px}
+#tbJump{right:140px;bottom:30px}#tbAds{right:34px;bottom:140px}#tbReload{right:112px;bottom:118px;width:56px;height:56px}#tbSwap{right:190px;bottom:104px;width:56px;height:56px}
+#tbBrk{right:34px;bottom:34px;width:84px;height:84px;background:rgba(220,38,38,.55)}#tbPlc{right:130px;bottom:34px;width:84px;height:84px;background:rgba(37,99,235,.55)}#tbUp{right:34px;bottom:130px}#tbDown{right:110px;bottom:130px}
+#hud .b,#hud .g{display:none}
+#hud[data-mode=build] .b{display:flex}
+#hud[data-mode=tdm] .g,#hud[data-mode=gungame] .g,#hud[data-mode=zombie] .g{display:flex}
+#hud[data-mode=obby] #tbJump{display:flex}
+body.touch #vitals{left:14px;bottom:auto;top:56px}body.touch #hpbar{width:130px}body.touch #vitals b{font-size:20px}
+body.touch #ammobox{right:20px;bottom:auto;top:56px}body.touch .ammo{font-size:26px}body.touch #slots{display:none}
+body.touch #feed{top:56px;right:auto;left:50%;transform:translateX(-50%);align-items:center}
+body.touch #buildbar{bottom:8px;gap:2px;padding:4px}body.touch #buildbar .sw{width:24px;height:24px}body.touch #buildhelp{display:none!important}
+body.touch #topscore{top:8px}
+body.touch #banner b{font-size:30px}
+#rotate{display:none;position:fixed;inset:0;z-index:60;background:#eef2f6;flex-direction:column;gap:16px;align-items:center;justify-content:center;font-size:17px}
+@media (orientation:portrait){body.touch #rotate{display:flex}}
+@media (max-width:860px),(max-height:520px){
+  .top{height:46px;padding:0 12px;gap:10px}.logo small,.xpbar{display:none}.logo b{font-size:17px}
+  #tabs button{padding:7px 11px;font-size:13px}.coin{padding:4px 10px;font-size:13px}.lv{font-size:12px}.me{gap:10px}
+  #panel{top:54px;right:8px;bottom:8px;width:62%;padding:14px;border-radius:12px}
+  .grid{grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px}.gcard canvas{height:80px}.gcard p{display:none}
+  #lobbyHint{display:none}.field label{width:90px}.help{font-size:11.5px;line-height:1.7}
+  .card{padding:18px 20px;min-width:260px;max-height:92vh;overflow:auto}.card.wide{min-width:300px}.rt{font-size:24px}
+}
+@media (max-width:560px) and (orientation:portrait){#panel{left:8px;width:auto;top:54px}}

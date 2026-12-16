@@ -36,7 +36,9 @@ const camera = new THREE.PerspectiveCamera(80, 1, 0.05, 260);
 function resize() { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
 addEventListener('resize', resize); resize();
 
-const input = { keys: {}, mouse: { left: false, right: false, pressed: false }, dx: 0, dy: 0, wheel: 0, slot: -1, pressR: false, btn: 0 };
+const isTouch = matchMedia('(pointer:coarse)').matches || 'ontouchstart' in window;
+if (isTouch) document.body.classList.add('touch');
+const input = { joy: null, keys: {}, mouse: { left: false, right: false, pressed: false }, dx: 0, dy: 0, wheel: 0, slot: -1, pressR: false, btn: 0 };
 const app = {
   save, camera, input,
   loadCustomWorld() { try { const s = localStorage.getItem(WKEY); if (!s) return null; const w = mapFlat(); w.decode(s); return w; } catch (e) { return null; } },
@@ -186,8 +188,10 @@ function startMatch(modeId) {
   match.paused = false;
   input.keys = {}; input.mouse.left = input.mouse.right = input.mouse.pressed = false; input.dx = input.dy = 0;
   requestLock();
+  if (isTouch) { try { document.documentElement.requestFullscreen?.().catch(() => { }); screen.orientation?.lock?.('landscape').catch(() => { }); } catch (e) { } }
 }
 function requestLock() {
+  if (isTouch) return;
   if (!document.pointerLockElement) { try { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => { }); } catch (e) { } }
 }
 function toLobby() {
@@ -260,6 +264,46 @@ addEventListener('mouseup', (e) => { if (e.button === 0) input.mouse.left = fals
 addEventListener('wheel', (e) => { if (state === 'play' && match && !match.paused) input.wheel = Math.sign(e.deltaY); }, { passive: true });
 addEventListener('contextmenu', (e) => e.preventDefault());
 
+// ---------- 터치 조작 ----------
+if (isTouch) {
+  const zone = $('joyZone'), knob = $('joyKnob'), look = $('lookZone');
+  let jid = null, jo = null, lid = null, lx = 0, ly = 0;
+  const R = 55;
+  zone.addEventListener('pointerdown', (e) => { if (jid !== null) return; jid = e.pointerId; jo = { x: e.clientX, y: e.clientY }; zone.setPointerCapture(jid); input.joy = { x: 0, y: 0 }; $('joyBase').style.cssText = 'display:block;left:' + (jo.x - 60) + 'px;top:' + (jo.y - 60) + 'px'; initAudio(); });
+  zone.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== jid) return;
+    let dx = e.clientX - jo.x, dy = e.clientY - jo.y; const l = Math.hypot(dx, dy);
+    if (l > R) { dx = dx / l * R; dy = dy / l * R; }
+    input.joy = { x: dx / R, y: dy / R }; knob.style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
+  });
+  const jend = (e) => { if (e.pointerId !== jid) return; jid = null; input.joy = null; knob.style.transform = ''; $('joyBase').style.display = 'none'; };
+  zone.addEventListener('pointerup', jend); zone.addEventListener('pointercancel', jend);
+  look.addEventListener('pointerdown', (e) => { if (lid !== null) return; lid = e.pointerId; lx = e.clientX; ly = e.clientY; look.setPointerCapture(lid); });
+  look.addEventListener('pointermove', (e) => { if (e.pointerId !== lid) return; input.dx += (e.clientX - lx) * 1.25; input.dy += (e.clientY - ly) * 1.25; lx = e.clientX; ly = e.clientY; });
+  const lend = (e) => { if (e.pointerId === lid) lid = null; };
+  look.addEventListener('pointerup', lend); look.addEventListener('pointercancel', lend);
+  const press = {
+    fire: (d) => { input.mouse.left = d; if (d) { input.mouse.pressed = true; input.btn = 0; } },
+    jump: (d) => { input.keys.Space = d; },
+    ads: (d) => { if (d) input.mouse.right = !input.mouse.right; },
+    reload: (d) => { if (d) input.pressR = true; },
+    swap: (d) => { if (d) input.wheel = 1; },
+    menu: (d) => { if (d) pauseGame(); },
+    view: (d) => { if (d && match) match.tps = !match.tps; },
+    brk: (d) => { if (d) { input.mouse.pressed = true; input.btn = 0; } },
+    plc: (d) => { if (d) { input.mouse.pressed = true; input.btn = 2; } },
+    up: (d) => { input.keys.Space = d; },
+    down: (d) => { input.keys.ShiftLeft = d; },
+    score: (d) => { input.keys.Tab = d; },
+  };
+  document.querySelectorAll('#touch .tb').forEach((b) => {
+    const f = press[b.dataset.b];
+    b.addEventListener('pointerdown', (e) => { e.preventDefault(); b.setPointerCapture(e.pointerId); b.classList.add('down'); f(true); });
+    const up = (e) => { b.classList.remove('down'); f(false); };
+    b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up);
+  });
+}
+
 // ---------- 루프 ----------
 let last = performance.now();
 function frame(now) {
@@ -272,7 +316,7 @@ function frame(now) {
     renderer.render(lobby, camera);
   } else if ((state === 'play' || state === 'result') && match) {
     match.update(state === 'result' ? dt * 0.5 : dt, input);
-    const showLock = state === 'play' && !match.paused && !document.pointerLockElement && !match.over;
+    const showLock = !isTouch && state === 'play' && !match.paused && !document.pointerLockElement && !match.over;
     $('lockhint').style.display = showLock ? 'block' : 'none';
     renderer.render(match.scene, camera);
   }
