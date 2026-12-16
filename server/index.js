@@ -1,4 +1,5 @@
 import { RoomCore } from '../src/shared/room.js';
+import { VoxelWorld, buildDuel } from '../src/voxel.js';
 
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' };
 const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', ...CORS } });
@@ -66,7 +67,8 @@ export class Room {
     const size = url.searchParams.get('size') === '2' ? 2 : 1;
     if (!this.core) {
       this.core = new RoomCore({
-        size,
+        size, world: buildDuel(new VoxelWorld()),
+        onKick: (id) => { const w = this.socks.get(id); if (w) setTimeout(() => { try { w.close(1008, 'kick'); } catch (e) { } }, 300); },
         send: (id, m) => { const w = this.socks.get(id); if (w && w.readyState === 1) w.send(JSON.stringify(m)); },
         onEnd: (res) => this.report(res),
       });
@@ -75,8 +77,10 @@ export class Room {
     }
     const [c, s] = Object.values(new WebSocketPair()); s.accept();
     let pid = null;
+    let cnt = 0, win = Date.now();
     s.addEventListener('message', (ev) => {
       if (typeof ev.data !== 'string' || ev.data.length > 2000) return;
+      const nw = Date.now(); if (nw - win > 1000) { win = nw; cnt = 0; } if (++cnt > 160) { if (cnt === 161) s.close(1008, 'rate'); return; }
       let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
       if (m.t === 'hello' && !pid) {
         const id = cleanId(m.id); if (!id || this.socks.has(id)) { s.close(1008, 'id'); return; }

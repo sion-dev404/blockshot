@@ -246,7 +246,7 @@ export class Match {
   // ---------------- 전투 ----------------
   reload(a) {
     const w = a.weapon; if (!w || w.type !== 'gun' || a.reloadT > 0 || a.ammo[a.cur] >= w.mag || !a.alive) return;
-    a.reloadT = w.reload; this.soundAt('reload', a.pos, a.isPlayer ? 1 : 0.6); if (a.isPlayer) this.vmDip = w.reload;
+    a.reloadT = w.reload; if (this.mode === 'duel') this.net.send({ t: 'reload' }, a.id); this.soundAt('reload', a.pos, a.isPlayer ? 1 : 0.6); if (a.isPlayer) this.vmDip = w.reload;
   }
   fire(a, extra = 0) {
     const w = a.weapon; if (!w || !a.alive || a.cool > 0 || a.reloadT > 0 || this.frozen > 0 || this.over) return false;
@@ -254,6 +254,7 @@ export class Match {
     const f = this.fwd(a);
     if (w.type === 'melee') {
       a.cool = 60 / w.rpm; a.av.swing = 0.25; if (isP) this.vmSwing = 0.25; this.soundAt('knife', a.pos);
+      if (this.mode === 'duel') { a.sid = (a.sid || 0) + 1; this.net.send({ t: 'shot', sid: a.sid, w: w.id }, a.id); }
       let best = null;
       for (const e of this.actors) {
         if (!e.alive || e === a || e.team === a.team) continue;
@@ -263,11 +264,12 @@ export class Match {
         if (!this.world.los(ox, oy, oz, e.pos.x, e.pos.y + 1, e.pos.z)) continue;
         if (!best || d < best.d) best = { e, d };
       }
-      if (best) { this.fx.burst(new THREE.Vector3(best.e.pos.x, best.e.pos.y + 1.1, best.e.pos.z), best.e.zombie ? 0x4ade80 : 0xdc2626, 6, 4); if (this.mode === 'duel') this.netHit(a, best.e, w, { n: 1, h: 0, d: best.d }); else this.damage(best.e, w.dmg * a.dmgMul, a, false, w); }
+      if (best) { this.fx.burst(new THREE.Vector3(best.e.pos.x, best.e.pos.y + 1.1, best.e.pos.z), best.e.zombie ? 0x4ade80 : 0xdc2626, 6, 4); if (this.mode === 'duel') { const tx = best.e.pos.x - ox, ty = best.e.pos.y + 1.0 * best.e.scale - oy, tz = best.e.pos.z - oz, tl = Math.hypot(tx, ty, tz) || 1; this.netHit(a, best.e, w, { rays: [[tx / tl, ty / tl, tz / tl]], o: [ox, oy, oz] }); } else this.damage(best.e, w.dmg * a.dmgMul, a, false, w); }
       return true;
     }
     if (a.ammo[a.cur] <= 0) { if (isP) { this.reload(a); } return false; }
     a.ammo[a.cur]--; a.cool = 60 / w.rpm;
+    if (this.mode === 'duel') a.sid = (a.sid || 0) + 1;
     if (isP) this.stats.shots++;
     const mv = Math.min(1, a.moveSpeed / 6);
     let spr = w.spread + w.move * mv * (a.onGround ? 1 : 2.5) + (a.spreadAdd || 0) + extra;
@@ -290,14 +292,14 @@ export class Match {
         if (h && h.t < tEnd && h.t <= w.range) { tEnd = h.t; tgt = { e, head: h.head }; }
       }
       const end = new THREE.Vector3(ox + dx * tEnd, oy + dy * tEnd, oz + dz * tEnd);
-      if (this.mode === 'duel' && p === 0) this.net.send({ t: 'shot', w: w.id, ox: +mz.x.toFixed(2), oy: +mz.y.toFixed(2), oz: +mz.z.toFixed(2), ex: +end.x.toFixed(2), ey: +end.y.toFixed(2), ez: +end.z.toFixed(2) }, a.id);
+      if (this.mode === 'duel' && p === 0) this.net.send({ t: 'shot', sid: a.sid, w: w.id, ox: +mz.x.toFixed(2), oy: +mz.y.toFixed(2), oz: +mz.z.toFixed(2), ex: +end.x.toFixed(2), ey: +end.y.toFixed(2), ez: +end.z.toFixed(2) }, a.id);
       if (p < 3 || w.pellets === 1) this.fx.tracer(mz, end, isP ? 0xfff2b0 : 0xffd9a0);
       if (tgt) {
         const fall = 1 - 0.4 * clamp(tEnd / w.range, 0, 1);
         const dmg = w.dmg * fall * (tgt.head ? (w.id === 'sniper' ? 3 : 1.9) : 1) * a.dmgMul;
         this.fx.burst(end, tgt.e.zombie ? 0x4ade80 : 0xdc2626, tgt.head ? 7 : 4, 3.5);
         anyHit = true; anyHead = anyHead || tgt.head;
-        if (this.mode === 'duel') { const k = hits.get(tgt.e) || { n: 0, h: 0, d: 0 }; k.n++; if (tgt.head) k.h++; k.d = Math.max(k.d, tEnd); hits.set(tgt.e, k); }
+        if (this.mode === 'duel') { const k = hits.get(tgt.e) || { rays: [], o: [ox, oy, oz], h: 0 }; k.rays.push([+dx.toFixed(4), +dy.toFixed(4), +dz.toFixed(4)]); if (tgt.head) k.h++; hits.set(tgt.e, k); }
         else this.damage(tgt.e, dmg, a, tgt.head, w);
       } else if (wh) {
         this.fx.burst(end, PALETTE[wh.id] || 0x999999, 3, 2.6, 1.5, 0.07, 0.45);
@@ -314,7 +316,7 @@ export class Match {
     return true;
   }
   netHit(a, e, w, k) {
-    this.net.send({ t: 'hit', v: e.id, w: w.id, n: k.n, h: k.h, d: +k.d.toFixed(2), m: a.dmgMul < 1 ? a.dmgMul : 1 }, a.id);
+    this.net.send({ t: 'hit', sid: a.sid, v: e.id, w: w.id, o: k.o.map((n) => +n.toFixed(3)), rays: k.rays, m: a.dmgMul < 1 ? a.dmgMul : 1 }, a.id);
     if (a.isPlayer) { const hm = $('hitm'); hm.className = k.h ? 'head on' : 'on'; clearTimeout(this._hm); this._hm = setTimeout(() => (hm.className = ''), 130); sfx(k.h ? 'head' : 'hit'); }
   }
   netHp(m) {
@@ -327,8 +329,10 @@ export class Match {
     const D = this.duel;
     switch (m.t) {
       case 'st': { const a = this.byId.get(m.id); if (!a || a.isPlayer || !a.alive) return; a.tgt = m; if (m.w && a.weapon && a.weapon.id !== m.w) { const i = a.inv.findIndex((x) => x.id === m.w); if (i >= 0) { a.cur = i; this.syncWeaponVisual(a); } } break; }
-      case 'shot': { const a = this.byId.get(m.id); if (!a || a.isPlayer) return; a.av.doFlash(); a.av.swing = 0.12; this.fx.tracer(new THREE.Vector3(m.ox, m.oy, m.oz), new THREE.Vector3(m.ex, m.ey, m.ez), 0xffd9a0); this.soundAt(m.w, a.pos, 0.9); break; }
+      case 'shot': { const a = this.byId.get(m.id); if (!a || a.isPlayer) return; if (WEAPONS[m.w] && WEAPONS[m.w].type === 'melee') { a.av.swing = 0.25; this.soundAt('knife', a.pos); break; } a.av.doFlash(); a.av.swing = 0.12; this.fx.tracer(new THREE.Vector3(m.ox, m.oy, m.oz), new THREE.Vector3(m.ex, m.ey, m.ez), 0xffd9a0); this.soundAt(m.w, a.pos, 0.9); break; }
       case 'hp': this.netHp(m); break;
+      case 'fix': { const P = this.player; P.pos.set(m.x, m.y, m.z); P.vel.set(0, 0, 0); break; }
+      case 'kick': this.endWith({ win: false, title: '대전에서 제외됐어요', sub: '비정상적인 플레이가 감지되었습니다 (' + (m.reason || '') + ')', coins: 0, xp: 0, rows: [], mode: 'duel', practice: true }); break;
       case 'round': {
         D.round = m.n; D.score = m.score; D.live = false; this.frozen = 999; D.time = 90;
         for (const a of this.actors) {
@@ -560,6 +564,8 @@ export class Match {
       const D = this.duel; if (D.live) D.time = Math.max(0, D.time - dt);
       this.stSend -= dt;
       if (this.stSend <= 0 && P.alive) { this.stSend = 0.066; const f = (v) => +v.toFixed(2); this.net.send({ t: 'st', x: f(P.pos.x), y: f(P.pos.y), z: f(P.pos.z), yaw: f(P.yaw), pitch: f(P.pitch), w: P.weapon ? P.weapon.id : null }); }
+      if (this.opts.practice && this.stSend2 === undefined) this.stSend2 = 0;
+      if (this.opts.practice) { this.stSend2 -= dt; if (this.stSend2 <= 0) { this.stSend2 = 0.066; const f = (v) => +v.toFixed(2); for (const b of this.actors) if (b.isBot && b.alive) this.net.send({ t: 'st', x: f(b.pos.x), y: f(b.pos.y), z: f(b.pos.z), yaw: f(b.yaw), pitch: f(b.pitch), w: b.weapon ? b.weapon.id : null }, b.id); } }
     } else if (m === 'zombie' && !this.over) this.zombieUpdate(dt);
     else if (m === 'obby' && !this.over) {
       if (this.frozen <= 0) this.runT += dt;

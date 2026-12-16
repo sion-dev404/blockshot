@@ -1,4 +1,5 @@
 import { RoomCore } from './shared/room.js';
+import { mapDuel } from './world.js';
 
 export const API = localStorage.getItem('bs.api') || 'https://blockshot-online.hangul-editor-cloud.workers.dev';
 const wsBase = () => API.replace(/^http/, 'ws');
@@ -42,16 +43,16 @@ const BOT_NAMES = ['블럭왕', '루나', '쿠키런', '타코', '민트', '바�
 const BOT_LO = [['rifle', 'pistol', 'knife'], ['smg', 'revolver', 'fists'], ['shotgun', 'pistol', 'axe'], ['dmr', 'revolver', 'knife'], ['lmg', 'pistol', 'knife']];
 // 연습전: 방 규칙을 브라우저 안에서 돌리고 봇을 채웁니다.
 export function makePractice(size, hello) {
-  let handler = null; const buf = [];
+  let handler = null; const buf = []; let T = 0;
   const core = new RoomCore({
-    size, now: () => performance.now() / 1000,
+    size, world: mapDuel(), now: () => T,
     send: (id, m) => { if (id === hello.id) { if (handler) handler(m); else buf.push(m); } },
     onEnd: () => ({}),
   });
   const net = {
     myId: hello.id, core,
     send(m, asId) { core.handle(asId || hello.id, m); },
-    tick(dt) { core.tick(dt); },
+    tick(dt) { T += dt; core.tick(dt); },
     close() { },
     set onmessage(f) { handler = f; for (const m of buf.splice(0)) f(m); },
   };
