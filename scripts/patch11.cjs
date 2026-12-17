@@ -1,0 +1,12 @@
+const fs=require('fs');
+let a=fs.readFileSync('server/admin.js','utf8');
+const r=(x,y)=>{ if(!a.includes(x)) throw new Error('missing '+x.slice(0,50)); a=a.replace(x,()=>y); };
+r("bb(t,0,'영구 정지',{device:true,linked:true})","bb(t,0,'영구 정지')");
+r("reason:'운영 정책 위반',device:days===0","reason:'운영 정책 위반',device:false");
+r("영구 정지는 사용 중인 기기·IP와 같은 기기의 연관 계정까지 함께 막습니다. 공용 IP(PC방 등)는 다른 사람도 막힐 수 있으니 주의하세요","정지는 선택한 계정에만 적용됩니다. 기기·IP는 막지 않습니다");
+fs.writeFileSync('server/admin.js',a);
+let m=fs.readFileSync('server/mod.js','utf8');
+const x="days, 'auto', prior >= 1);";
+if(!m.includes(x)) throw new Error('auto');
+m=m.replace(x,"days, 'auto', false);");
+fs.writeFileSync('server/mod.js',m);

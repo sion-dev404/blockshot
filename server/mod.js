@@ -122,7 +122,7 @@ export class Mod {
           if (n >= 3) {
             const prior = this.sql.exec('SELECT COUNT(*) c FROM bhist WHERE secret=?', q.secret).one().c;
             const days = prior === 0 ? 3 : prior === 1 ? 14 : 0;
-            this.doBan(q.secret, q.name, `서버 검증에서 반복적으로 비정상 플레이가 감지되었습니다 (${days ? days + '일' : '영구'} 자동 정지)`, days, 'auto', prior >= 1);
+            this.doBan(q.secret, q.name, `서버 검증에서 반복적으로 비정상 플레이가 감지되었습니다 (${days ? days + '일' : '영구'} 자동 정지)`, days, 'auto', false);
             out.push(q.secret);
           }
         } else this.firstMatchReward(q.secret);
